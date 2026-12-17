@@ -1,0 +1,20 @@
+import assert from 'node:assert/strict';
+import worker, {ownerIdentity} from './worker.js';
+const kp = await crypto.subtle.generateKey({name:'RSASSA-PKCS1-v1_5',modulusLength:2048,publicExponent:new Uint8Array([1,0,1]),hash:'SHA-256'},true,['sign','verify']);
+const key = {...await crypto.subtle.exportKey('jwk',kp.publicKey),kid:'fixture',alg:'RS256'};
+const env={ACCESS_TEAM_DOMAIN:'https://fixture.cloudflareaccess.com',ACCESS_AUD:'fixture-audience',VOWS_OWNER_EMAIL:'owner@example.invalid'};
+globalThis.fetch=async url=>{assert.equal(url,env.ACCESS_TEAM_DOMAIN+'/cdn-cgi/access/certs');return Response.json({keys:[key]})};
+const toPart=o=>Buffer.from(JSON.stringify(o)).toString('base64url');
+const now=Math.floor(Date.now()/1000);
+async function token(overrides={}) {
+ const content=toPart({alg:'RS256',kid:'fixture'})+'.'+toPart({iss:env.ACCESS_TEAM_DOMAIN,aud:[env.ACCESS_AUD],exp:now+60,sub:'owner',email:env.VOWS_OWNER_EMAIL,...overrides});
+ const sig=await crypto.subtle.sign('RSASSA-PKCS1-v1_5',kp.privateKey,new TextEncoder().encode(content));
+ return content+'.'+Buffer.from(sig).toString('base64url');
+}
+const req=t=>new Request('https://example.invalid/owner/',{headers:{'cf-access-jwt-assertion':t}});
+assert.deepEqual(await ownerIdentity(req(await token()),env),{id:'owner',email:env.VOWS_OWNER_EMAIL});
+for(const bad of [{aud:['wrong']},{iss:'https://other.cloudflareaccess.com'},{exp:now-1},{email:'other@example.invalid'}]) assert.equal(await ownerIdentity(req(await token(bad)),env),null);
+const forged=new Request('https://example.invalid/api/owner',{headers:{'oai-authenticated-user-id':'fake','oai-authenticated-user-email':env.VOWS_OWNER_EMAIL}});
+assert.equal((await worker.fetch(forged,env)).status,403);
+assert.equal((await worker.fetch(req(await token()),env)).status,200);
+console.log('Standalone Access validation, invalid claims, spoofed headers and protected owner route passed');

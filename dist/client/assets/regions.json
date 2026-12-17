@@ -1,0 +1,254 @@
+[
+  {
+    "slug": "andaman-and-nicobar-islands",
+    "name": "Andaman and Nicobar Islands",
+    "kind": "Union Territory",
+    "x": 818.0,
+    "y": 885.1
+  },
+  {
+    "slug": "andhra-pradesh",
+    "name": "Andhra Pradesh",
+    "kind": "State",
+    "x": 377.0,
+    "y": 813.5
+  },
+  {
+    "slug": "arunachal-pradesh",
+    "name": "Arunachal Pradesh",
+    "kind": "State",
+    "x": 876.6,
+    "y": 351.2
+  },
+  {
+    "slug": "assam",
+    "name": "Assam",
+    "kind": "State",
+    "x": 752.3,
+    "y": 435.3
+  },
+  {
+    "slug": "bihar",
+    "name": "Bihar",
+    "kind": "State",
+    "x": 605.3,
+    "y": 448.7
+  },
+  {
+    "slug": "chandigarh",
+    "name": "Chandigarh",
+    "kind": "Union Territory",
+    "x": 312.1,
+    "y": 268.7
+  },
+  {
+    "slug": "chhattisgarh",
+    "name": "Chhattisgarh",
+    "kind": "State",
+    "x": 492.6,
+    "y": 573.0
+  },
+  {
+    "slug": "dadra-and-nagar-haveli-and-daman-and-diu",
+    "name": "Dadra and Nagar Haveli and Daman and Diu",
+    "kind": "Union Territory",
+    "x": 188.6,
+    "y": 629.3
+  },
+  {
+    "slug": "delhi",
+    "name": "Delhi",
+    "kind": "Union Territory",
+    "x": 323.0,
+    "y": 344.1
+  },
+  {
+    "slug": "goa",
+    "name": "Goa",
+    "kind": "State",
+    "x": 228.0,
+    "y": 796.3
+  },
+  {
+    "slug": "gujarat",
+    "name": "Gujarat",
+    "kind": "State",
+    "x": 161.5,
+    "y": 560.7
+  },
+  {
+    "slug": "haryana",
+    "name": "Haryana",
+    "kind": "State",
+    "x": 296.3,
+    "y": 327.9
+  },
+  {
+    "slug": "himachal-pradesh",
+    "name": "Himachal Pradesh",
+    "kind": "State",
+    "x": 329.0,
+    "y": 224.5
+  },
+  {
+    "slug": "jammu-and-kashmir",
+    "name": "Jammu and Kashmir",
+    "kind": "Union Territory",
+    "x": 245.1,
+    "y": 158.4
+  },
+  {
+    "slug": "jharkhand",
+    "name": "Jharkhand",
+    "kind": "State",
+    "x": 569.4,
+    "y": 521.9
+  },
+  {
+    "slug": "karnataka",
+    "name": "Karnataka",
+    "kind": "State",
+    "x": 277.7,
+    "y": 784.6
+  },
+  {
+    "slug": "kerala",
+    "name": "Kerala",
+    "kind": "State",
+    "x": 311.2,
+    "y": 974.8
+  },
+  {
+    "slug": "ladakh",
+    "name": "Ladakh",
+    "kind": "Union Territory",
+    "x": 336.6,
+    "y": 135.0
+  },
+  {
+    "slug": "lakshadweep",
+    "name": "Lakshadweep",
+    "kind": "Union Territory",
+    "x": 182.1,
+    "y": 950.6
+  },
+  {
+    "slug": "madhya-pradesh",
+    "name": "Madhya Pradesh",
+    "kind": "State",
+    "x": 405.3,
+    "y": 538.9
+  },
+  {
+    "slug": "maharashtra",
+    "name": "Maharashtra",
+    "kind": "State",
+    "x": 268.4,
+    "y": 681.2
+  },
+  {
+    "slug": "manipur",
+    "name": "Manipur",
+    "kind": "State",
+    "x": 846.7,
+    "y": 486.3
+  },
+  {
+    "slug": "meghalaya",
+    "name": "Meghalaya",
+    "kind": "State",
+    "x": 783.3,
+    "y": 453.7
+  },
+  {
+    "slug": "mizoram",
+    "name": "Mizoram",
+    "kind": "State",
+    "x": 817.7,
+    "y": 521.3
+  },
+  {
+    "slug": "nagaland",
+    "name": "Nagaland",
+    "kind": "State",
+    "x": 871.2,
+    "y": 433.5
+  },
+  {
+    "slug": "odisha",
+    "name": "Odisha",
+    "kind": "State",
+    "x": 560.8,
+    "y": 616.8
+  },
+  {
+    "slug": "puducherry",
+    "name": "Puducherry",
+    "kind": "Union Territory",
+    "x": 407.4,
+    "y": 938.9
+  },
+  {
+    "slug": "punjab",
+    "name": "Punjab",
+    "kind": "State",
+    "x": 273.0,
+    "y": 268.9
+  },
+  {
+    "slug": "rajasthan",
+    "name": "Rajasthan",
+    "kind": "State",
+    "x": 221.5,
+    "y": 406.7
+  },
+  {
+    "slug": "sikkim",
+    "name": "Sikkim",
+    "kind": "State",
+    "x": 678.2,
+    "y": 386.2
+  },
+  {
+    "slug": "tamil-nadu",
+    "name": "Tamil Nadu",
+    "kind": "State",
+    "x": 360.0,
+    "y": 939.1
+  },
+  {
+    "slug": "telangana",
+    "name": "Telangana",
+    "kind": "State",
+    "x": 381.8,
+    "y": 714.6
+  },
+  {
+    "slug": "tripura",
+    "name": "Tripura",
+    "kind": "State",
+    "x": 776.6,
+    "y": 517.1
+  },
+  {
+    "slug": "uttar-pradesh",
+    "name": "Uttar Pradesh",
+    "kind": "State",
+    "x": 437.7,
+    "y": 410.0
+  },
+  {
+    "slug": "uttarakhand",
+    "name": "Uttarakhand",
+    "kind": "State",
+    "x": 395.6,
+    "y": 290.4
+  },
+  {
+    "slug": "west-bengal",
+    "name": "West Bengal",
+    "kind": "State",
+    "x": 657.5,
+    "y": 538.2
+  }
+]

@@ -1,0 +1,34 @@
+export const journeys=[
+['en','symbolic-wedding-in-india-for-two','A symbolic wedding in India for two','Plan four days in India for a private ceremony. Compare a Goa beach with a Jaipur courtyard, check airport transfers and build an itemised budget.','Four days in India','Compare two quotes','Plan a call in English','india-wedding-budget-calculator',[
+['Before you fly','Start with the moment you want to keep private. For a quiet exchange of vows, ask a Jaipur host who else can enter the courtyard. For a ceremony by the sea in Goa, ask how close other visitors can come and where you can move if the wind picks up.'],
+['Day one · The arrival','Send your local landing date and arrival terminal. If you land at 1 am on Tuesday, ask the hotel whether to reserve Monday night. Agree on a meeting point and a backup contact if the flight changes.'],
+['Day two · A walk together','Try on your outfits and walk the route to dinner in the shoes you will wear. At the time of your ceremony, record a few words on your phone. If you can barely hear each other over the surf, move the vows to a sheltered terrace and return to the water for portraits.'],
+['Day three · Your promises','You might exchange garlands, read a letter to each other and share dinner at a table for two. Ask the photographer to step away for the last few minutes. This is a symbolic celebration without marriage registration.'],
+['Day four · Going home','Confirm checkout, luggage storage and your pickup point. Agree on how you will receive photographs after leaving India and whether any may be shared publicly.'],
+['What would two people pay?','At our illustrative US$1,000 per guest, two people would start their discussion around US$2,000. That is a planning example. A venue minimum can change the total. Ask for separate figures for the ceremony, meals, outfits, photography, rooms, transport and taxes before booking.']
+]],
+['it','it/matrimonio-simbolico-in-india','Matrimonio simbolico in India per due','Quattro giorni tra arrivo, scambio delle promesse e partenza. Confrontate una terrazza a Goa e un cortile a Jaipur e preparate un preventivo per due.','Quattro giorni in India','Confrontate due preventivi','Richiedete una videochiamata in inglese','it/preventivo-matrimonio-india',[
+['Prima di partire dall’Italia','Se volete leggere le promesse in italiano, decidete chi spiegherà il rito e in quale lingua. A Jaipur chiedete se il cortile sarà riservato. A Goa fatevi mostrare anche la terrazza coperta in caso di vento.'],
+['Primo giorno · L’arrivo','Indicate la data locale di atterraggio e il terminal. Se arrivate alle due di martedì mattina, chiedete se serve prenotare la camera già da lunedì sera. Concordate dove incontrarvi in aeroporto.'],
+['Secondo giorno · La prova','Provate gli abiti, poi percorrete a piedi il tragitto fino al tavolo della cena. Registrate qualche frase vicino al mare. Se il vento copre la voce, leggete le promesse al riparo e tornate in spiaggia per le foto.'],
+['Terzo giorno · Le promesse','Potete scambiarvi ghirlande di fiori e leggere una lettera scritta a casa. Chiedete al fotografo di lasciarvi qualche minuto da soli. La cerimonia è simbolica e non prevede la registrazione del matrimonio.'],
+['Quarto giorno · Il rientro','Confermate il deposito bagagli e l’orario del trasferimento. Prima di partire concordate la consegna delle foto e specificate se desiderate che restino private.'],
+['Quanto costa per due?','Come riferimento iniziale, 1.000 dollari USA a persona equivalgono a circa 2.000 dollari per due. Il minimo richiesto dalla struttura può cambiare la cifra. Confrontate in euro, allo stesso cambio, soggiorno, rito, cena, foto, abiti, trasporti e imposte.']
+]],
+['ru','ru/simvolicheskaya-svadba-v-indii','Символическая свадьба в Индии для двоих','Как спланировать четыре дня в Индии, выбрать между побережьем Гоа и двориком в Джайпуре и сравнить две сметы на церемонию.','Четыре дня в Индии','Сравнить две сметы','Обсудить детали на английском','ru/svadba-v-indii-stoimost',[
+['До поездки','В Джайпуре уточните, будет ли дворик в вашем распоряжении и смогут ли туда зайти другие гости. В Гоа попросите показать крытую площадку на случай ветра. Если хотите прочитать клятвы по-русски, заранее обсудите с ведущим порядок церемонии.'],
+['Первый день · Прилёт','Сообщите местную дату прилёта и терминал. Если самолёт садится в два часа ночи во вторник, уточните, нужно ли бронировать номер с понедельника. Договоритесь о месте встречи и обменяйтесь контактами на случай задержки.'],
+['Второй день · Примерка','Примерьте наряды и пройдите от места церемонии до ресторана. Запишите пару фраз у моря. Если прибой заглушает голос, можно обменяться клятвами на террасе, а на пляже устроить фотосессию.'],
+['Третий день · Церемония','Можно обменяться цветочными гирляндами и прочитать друг другу письма. Оставьте несколько минут без фотографа перед ужином. Это символическая церемония без регистрации брака.'],
+['Четвёртый день · Отъезд','Уточните, где оставить багаж после выезда из номера и когда за вами приедут. Договоритесь о сроках передачи фотографий и о том, можно ли их публиковать.'],
+['Сколько стоит свадьба для двоих?','Ориентир для обсуждения — около 1 000 долларов США на человека, или 2 000 на двоих. У площадки может быть минимальная сумма заказа. Сравните проживание, ужин, церемонию, наряды, съёмку, трансферы и налоги в одной валюте.']
+]]];
+export function writeJourneys(page,root){
+ const langs=journeys.map(([lang,p])=>'<link rel="alternate" hreflang="'+lang+'" href="'+root+'/'+p+'/">').join('')+'<link rel="alternate" hreflang="x-default" href="'+root+'/'+journeys[0][1]+'/">';
+ for(const [lang,p,title,desc,kicker,compare,call,calc,sections] of journeys){
+ const menu=journeys.map(([l,u])=>'<a lang="'+l+'" href="/'+u+'/">'+({en:'English',it:'Italiano',ru:'Русский'})[l]+'</a>').join('');
+ const photo='/assets/photos/moments/goa.webp';
+ const body=`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title></title><meta name="description" content="">${langs}<link rel="stylesheet" href="/journey-guide.css"></head><body><header><a href="/">Vows of India</a><nav>${menu}</nav></header><main><section><div><small>${kicker}</small><h1>${title}</h1><p>${desc}</p><a class="cta" href="/${calc}/">${compare}</a></div><img src="${photo}" srcset="/assets/compact/photos/moments/goa.webp 1024w, ${photo} 1672w, /assets/hires/photos/moments/goa.webp 3840w" sizes="(max-width:760px) 100vw, 48vw" alt="" width="1672" height="941" fetchpriority="high"></section><article>${sections.map(([h,d])=>'<h2>'+h+'</h2><p>'+d+'</p>').join('')}<a class="cta" href="/#brief">${call}</a></article></main><footer><a href="/weddings/goa/south-goa/">Goa</a><a href="/weddings/rajasthan/jaipur/">Jaipur</a><a href="/${calc}/">${compare}</a></footer></body></html>`;
+ page(p+'/',title+' | Vows of India',desc,photo,body);
+ }
+}

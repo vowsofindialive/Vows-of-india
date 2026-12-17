@@ -1,0 +1,24 @@
+<form id="brief-form" data-clarity-mask="true">
+<div class="brief-title"><h3>Let’s talk</h3><span>Google Meet request</span></div>
+<div class="form-row"><label>Your first name *<input id="first" autocomplete="given-name" placeholder="Alex" maxlength="45" required></label><label>Country or city *<input id="origin" autocomplete="country-name" placeholder="United Kingdom" maxlength="80" required></label></div>
+<div class="form-row contact-row"><label>Reply by<select id="method"><option>Email</option><option>WhatsApp</option></select></label><label id="contact-label"><span>Email address *</span><input type="email" required id="reply" maxlength="150" autocomplete="email"></label></div>
+<button type="button" hidden class="textlink" id="route-toggle">Open a WhatsApp draft instead</button>
+<details class="extra" id="meet-panel"><summary id="call-summary">Choose a call time (optional)</summary>
+<div><fieldset class="meeting"><legend>30 minutes on Google Meet</legend>
+<label>Time zone<select id="timezone"></select></label>
+<label id="slots-label" hidden>Available times in your time zone<select id="slots"><option value="">Suggest another time</option></select></label>
+<div class="form-row" id="custom-time"><label>Local date<input type="date" id="meet-day"></label><label>Local time<input type="time" id="meet-time"></label></div>
+<p id="time-preview" role="status"></p></fieldset></div></details>
+<div id="plan-recap"><strong id="recap-place"></strong><span id="recap-info"></span></div>
+<details class="extra" id="edit-plan"><summary>Edit wedding details</summary><div>
+<div class="form-row"><label>Destination<select id="brief-region" required></select></label><label id="brief-setting-label">Setting<select id="brief-setting"></select></label></div>
+<label>Partner’s first name<input id="partner" placeholder="Jamie" maxlength="45"></label>
+<div class="form-row"><label>Exact month, if known<input type="month" id="month"></label><label>Exact guest count<input type="number" min="2" max="10000" id="guests" placeholder="Optional"></label></div>
+<div id="quiz-edits" class="vactions" hidden><button type="button" id="change-quiz" class="textlink">Edit quiz answers</button><button type="button" class="textlink" id="forget-quiz">Clear quiz answers</button></div>
+<div id="picked-box" hidden><span id="picked-summary"></span> <a href="#our-day">Edit your day</a></div>
+<div id="compare-box" hidden><label><input id="include-saved" type="checkbox"> Compare my other saved settings</label><span id="compare-list"></span></div>
+<div class="vactions"><button type="button" data-tool="style" class="textlink">Style &amp; flowers</button></div>
+<fieldset><legend>Celebrations you’d like to include</legend><div id="ritual-choices"></div></fieldset>
+<label>What would make it yours?<textarea id="wish" rows="2" maxlength="500" placeholder="Family traditions, guest accessibility, food, a favourite song…"></textarea></label></div></details>
+<div id="contact-box"><label class="tick"><input id="permission" type="checkbox" required>I agree to store my enquiry and be contacted about this wedding.</label></div>
+<label hidden class="vtrap">Company website<input tabindex="-1" autocomplete="off" id="company"></label>
