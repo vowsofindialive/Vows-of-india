@@ -24,7 +24,7 @@ const picks=[
  ['Backwaters','kerala'],['Mountains','himachal-pradesh'],['Temple','uttarakhand'],
  ['Lakeside','jammu-and-kashmir'],['Courtyard','maharashtra']
 ];
-let shown='',selected='rajasthan',variant='jodhpur',pinned=false,hoverDelay;
+let shown='',selected='rajasthan',variant='jodhpur';
 let previousName='',returnToAtlas=true;
 const saved=savedPlaces({getStory,places,regions,open:(slug,key)=>openWedding(slug,key),plan:(slug,key)=>{
  select(slug,key);
@@ -177,10 +177,9 @@ function preview(slug,key){
  chips.forEach((chip,i)=>chip.setAttribute('aria-pressed',String(picks[i][1]===slug&&key===(picks[i][2]||'classic'))));
 }
 function select(slug,key,lock=true){
- clearTimeout(hoverDelay);
  if(!regions.has(slug))return;
  const story=getStory(slug,key||(selected===slug?variant:null));
- variant=story.key;selected=slug;pinned=lock;
+ variant=story.key;selected=slug;
  preview(slug,variant);showPlaces();
  journey.setStory(story,slug);
  if(lock)planner.pick(selected,variant);
@@ -204,12 +203,7 @@ $('plan-scene').addEventListener('click',()=>planner.pick(selected,variant));
 const targetSlug=e=>{
  const el=e.target.closest('[data-slug],[data-choice]');return el?.dataset.slug||el?.dataset.choice;
 };
-map.addEventListener('pointerover',e=>{
- const slug=targetSlug(e);if(!slug||e.pointerType==='touch'||mobile.matches)return;
- clearTimeout(hoverDelay);hoverDelay=setTimeout(()=>preview(slug),85);
-});
-map.addEventListener('pointerleave',()=>{clearTimeout(hoverDelay);if(pinned&&!map.parentElement.matches(':focus-within'))preview(selected,variant);});
-map.addEventListener('focusin',e=>{const slug=targetSlug(e);if(slug)preview(slug);});
+// Hover and keyboard focus are visual only; select a destination on activation.
 map.addEventListener('click',e=>{
  const slug=targetSlug(e);if(!slug)return;select(slug);
  if(mobile.matches)moveTo($('card-art'));
