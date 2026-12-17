@@ -1,0 +1,46 @@
+name: Restore verified Vows source
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/restore-source.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore original archive and verify it
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f vows-source.part-00 ]; then
+            echo 'Archive already restored; nothing to do.'
+            exit 0
+          fi
+          test "$(find . -maxdepth 1 -name 'vows-source.part-*' -type f | wc -l)" -eq 8
+          cat vows-source.part-{00,01,02,03,04,05,06,07} > /tmp/vows-original.zip
+          echo '58e866a20a8e03b042a9ad50a3f25623cab4f10fbfafd42e113f8318f7f8536d  /tmp/vows-original.zip' | sha256sum --check
+          python3 - <<'PY'
+          import pathlib, zipfile
+          with zipfile.ZipFile('/tmp/vows-original.zip') as z:
+              assert z.testzip() is None
+              files = [i for i in z.infolist() if not i.is_dir()]
+              assert len(files) == 477
+              for member in z.infolist():
+                  path = pathlib.PurePosixPath(member.filename)
+                  assert not path.is_absolute() and '..' not in path.parts and '.git' not in path.parts
+              z.extractall('.')
+          print('Restored all 477 original files')
+          PY
+          git rm -- vows-source.part-*
+          git add -A
+          test "$(git ls-files | wc -l)" -eq 478
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'Restore all 477 verified original Vows of India source files'
+          git push origin HEAD:main
