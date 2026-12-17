@@ -11,7 +11,7 @@
   "d1_databases": [{
     "binding": "DB",
     "database_name": "vows-of-india",
-    "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID",
+    "database_id": "00f633ba-60fc-4ec1-a2b5-b353b5e9679c",
     "migrations_dir": "drizzle"
   }]
 }
