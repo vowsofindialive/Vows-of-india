@@ -18,3 +18,11 @@ const forged=new Request('https://example.invalid/api/owner',{headers:{'oai-auth
 assert.equal((await worker.fetch(forged,env)).status,403);
 assert.equal((await worker.fetch(req(await token()),env)).status,200);
 console.log('Standalone Access validation, invalid claims, spoofed headers and protected owner route passed');
+
+const cookieReq = t => new Request('https://example.invalid/owner/',{headers:{cookie:'other=1; CF_Authorization='+t}});
+assert.deepEqual(await ownerIdentity(cookieReq(await token()),env),{id:'owner',email:env.VOWS_OWNER_EMAIL});
+assert.equal(await ownerIdentity(cookieReq(await token({aud:['wrong']})),env),null);
+assert.equal(await ownerIdentity(cookieReq(await token({email:'other@example.invalid'})),env),null);
+assert.equal(await ownerIdentity(cookieReq('invalid'),env),null);
+assert.equal((await worker.fetch(cookieReq(await token()),env)).status,200);
+console.log('Signed cookie fallback and rejection of invalid cookie claims passed');

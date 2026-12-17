@@ -27,11 +27,20 @@ async function getKey(issuer, kid) {
 export async function ownerIdentity(req, env) {
   try {
     const issuer = issuerFor(env);
-    if (!issuer || !env.ACCESS_AUD || !env.VOWS_OWNER_EMAIL) return null;
-    const token = req.headers.get('cf-access-jwt-assertion');
-    if (!token || token.length > 12000) return null;
+    if (!issuer || !env.ACCESS_AUD || !env.VOWS_OWNER_EMAIL) { console.warn('Vows owner auth denied: config unavailable'); return null; }
+    // Cloudflare normally supplies the assertion header. Browser sessions also
+    // carry the signed application JWT in CF_Authorization. Validate either
+    // cryptographically; never accept identity just because a cookie exists.
+    const assertion = req.headers.get('cf-access-jwt-assertion');
+    const cookies = (req.headers.get('cookie') || '').split(';');
+    const cookie = cookies.map(part => part.trim()).find(part => part.startsWith('CF_Authorization='))?.slice('CF_Authorization='.length);
+    const token = assertion || cookie;
+    if (!token || token.length > 12000) {
+      console.warn('Vows owner auth denied: assertion unavailable');
+      return null;
+    }
     const parts = token.split('.');
-    if (parts.length !== 3) return null;
+    if (parts.length !== 3) { console.warn('Vows owner auth denied: invalid format'); return null; }
     const [head, payload, sig] = parts;
     const header = parsePart(head), claims = parsePart(payload);
     const now = Math.floor(Date.now() / 1000);
@@ -40,11 +49,19 @@ export async function ownerIdentity(req, env) {
         !Number.isFinite(claims.exp) || claims.exp <= now ||
         (claims.nbf != null && (!Number.isFinite(claims.nbf) || claims.nbf > now)) ||
         typeof claims.sub !== 'string' || !claims.sub ||
-        typeof claims.email !== 'string' || claims.email.toLowerCase() !== env.VOWS_OWNER_EMAIL.toLowerCase()) return null;
+        typeof claims.email !== 'string' || claims.email.toLowerCase() !== env.VOWS_OWNER_EMAIL.toLowerCase()) {
+      console.warn('Vows owner auth denied: claims mismatch');
+      return null;
+    }
     const key = await getKey(issuer, header.kid);
     const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, fromB64(sig), encoder.encode(head + '.' + payload));
+    if (!valid) console.warn('Vows owner auth denied: signature invalid');
     return valid ? { id: claims.sub, email: claims.email } : null;
-  } catch { return null; }
+  } catch {
+    // Do not log tokens, cookies, claim values, or private data.
+    console.warn('Vows owner auth denied: validation error');
+    return null;
+  }
 }
 export default { async fetch(req, env) {
   const path = new URL(req.url).pathname;
