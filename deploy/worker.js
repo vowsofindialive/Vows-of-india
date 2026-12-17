@@ -1,5 +1,6 @@
 // Standalone Cloudflare Worker entrypoint. Never trust public identity headers.
 import app from '../dist/server/index.js';
+import publicKeySnapshot from './access-public-keys.mjs';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
@@ -17,7 +18,16 @@ function issuerFor(env) {
 class AccessKeyError extends Error {
   constructor(code) { super(code); this.code = code; }
 }
-async function getKey(issuer, kid) {
+const MAX_SNAPSHOT_MS = 72 * 60 * 60 * 1000;
+export function usableSnapshot(snapshot, issuer, now = Date.now()) {
+  return !!(snapshot && snapshot.issuer === issuer &&
+    Number.isFinite(snapshot.generatedAt) && Number.isFinite(snapshot.validUntil) &&
+    snapshot.generatedAt <= now + 60000 && snapshot.validUntil > now &&
+    snapshot.validUntil > snapshot.generatedAt &&
+    snapshot.validUntil - snapshot.generatedAt <= MAX_SNAPSHOT_MS &&
+    Array.isArray(snapshot.keys) && snapshot.keys.length > 0 && snapshot.keys.length <= 10);
+}
+async function getKey(issuer, kid, snapshot) {
   let cached = cache.get(issuer);
   if (!cached || cached.expires < Date.now() || !cached.keys.some(k => k && k.kid === kid)) {
     let response;
@@ -25,13 +35,21 @@ async function getKey(issuer, kid) {
       response = await fetch(issuer + '/cdn-cgi/access/certs', {
         headers: { Accept: 'application/json' }, redirect: 'error'
       });
-    } catch { throw new AccessKeyError('certificate-fetch-failed'); }
-    if (!response.ok) throw new AccessKeyError('certificate-http-' + response.status);
-    let keys;
-    try { ({keys} = await response.json()); } catch { throw new AccessKeyError('certificate-json-invalid'); }
-    if (!Array.isArray(keys)) throw new AccessKeyError('certificate-key-set-invalid');
-    cached = { keys, expires: Date.now() + 300000 };
-    cache.set(issuer, cached);
+    } catch {
+      // The account's verified, time-bounded public keys are a fallback only
+      // if outbound certificate retrieval throws. Never bypass verification.
+      if (!usableSnapshot(snapshot, issuer)) throw new AccessKeyError('certificate-fetch-failed');
+      cached = { keys: snapshot.keys, expires: Math.min(Date.now() + 60000, snapshot.validUntil) };
+      cache.set(issuer, cached);
+    }
+    if (response) {
+      if (!response.ok) throw new AccessKeyError('certificate-http-' + response.status);
+      let keys;
+      try { ({keys} = await response.json()); } catch { throw new AccessKeyError('certificate-json-invalid'); }
+      if (!Array.isArray(keys)) throw new AccessKeyError('certificate-key-set-invalid');
+      cached = { keys, expires: Date.now() + 300000 };
+      cache.set(issuer, cached);
+    }
   }
   const jwk = cached.keys.find(k => k && k.kid === kid && k.kty === 'RSA' &&
     (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig') &&
@@ -44,7 +62,7 @@ async function getKey(issuer, kid) {
       { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
   } catch { throw new AccessKeyError('certificate-import-failed'); }
 }
-export async function ownerIdentity(req, env) {
+export async function ownerIdentity(req, env, snapshot = publicKeySnapshot) {
   try {
     const issuer = issuerFor(env);
     if (!issuer || !env.ACCESS_AUD || !env.VOWS_OWNER_EMAIL) { console.warn('Vows owner auth denied: config unavailable'); return null; }
@@ -73,7 +91,7 @@ export async function ownerIdentity(req, env) {
       console.warn('Vows owner auth denied: claims mismatch');
       return null;
     }
-    const key = await getKey(issuer, header.kid);
+    const key = await getKey(issuer, header.kid, snapshot);
     let valid;
     try {
       valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, fromB64(sig), encoder.encode(head + '.' + payload));
