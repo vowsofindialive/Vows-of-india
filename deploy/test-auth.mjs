@@ -26,3 +26,20 @@ assert.equal(await ownerIdentity(cookieReq(await token({email:'other@example.inv
 assert.equal(await ownerIdentity(cookieReq('invalid'),env),null);
 assert.equal((await worker.fetch(cookieReq(await token()),env)).status,200);
 console.log('Signed cookie fallback and rejection of invalid cookie claims passed');
+// Reject tampered signatures and unavailable/invalid signing keys, even when
+// the identity claims otherwise look authorized.
+const good = await token();
+const [validHeader, validPayload, validSig] = good.split('.');
+const corruptSig = (validSig[0] === 'A' ? 'B' : 'A') + validSig.slice(1);
+assert.equal(await ownerIdentity(req(validHeader+'.'+validPayload+'.'+corruptSig),env),null);
+const unknownKid = toPart({alg:'RS256',kid:'unknown'});
+assert.equal(await ownerIdentity(req(unknownKid+'.'+validPayload+'.'+validSig),env),null);
+const networkEnv = {...env,ACCESS_TEAM_DOMAIN:'https://network-fixture.cloudflareaccess.com'};
+const networkToken = await token({iss:networkEnv.ACCESS_TEAM_DOMAIN});
+globalThis.fetch = async () => new Response('unavailable',{status:503});
+assert.equal(await ownerIdentity(req(networkToken),networkEnv),null);
+globalThis.fetch = async () => new Response('not-json',{status:200});
+assert.equal(await ownerIdentity(req(networkToken),networkEnv),null);
+globalThis.fetch = async () => { throw new Error('Network failure') };
+assert.equal(await ownerIdentity(req(networkToken),networkEnv),null);
+console.log('Tampered signatures, unknown key, invalid certificate response and key-service outage fail closed');

@@ -3,26 +3,46 @@ import app from '../dist/server/index.js';
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();
-const fromB64 = (str) => Uint8Array.from(atob(str.replaceAll('-', '+').replaceAll('_', '/')), c => c.charCodeAt(0));
+const fromB64 = (str) => {
+  if (!/^[A-Za-z0-9_-]+$/.test(str) || str.length % 4 === 1) throw new Error('Invalid base64url');
+  const padded = str.replaceAll('-', '+').replaceAll('_', '/').padEnd(Math.ceil(str.length / 4) * 4, '=');
+  return Uint8Array.from(atob(padded), c => c.charCodeAt(0));
+};
 const parsePart = (str) => JSON.parse(decoder.decode(fromB64(str)));
 const cache = new Map();
 function issuerFor(env) {
   const host = String(env.ACCESS_TEAM_DOMAIN || '').replace(/\/$/, '');
   return /^https:\/\/[a-z0-9-]+\.cloudflareaccess\.com$/i.test(host) ? host : null;
 }
+class AccessKeyError extends Error {
+  constructor(code) { super(code); this.code = code; }
+}
 async function getKey(issuer, kid) {
   let cached = cache.get(issuer);
-  if (!cached || cached.expires < Date.now() || !cached.keys.some(k => k.kid === kid)) {
-    const response = await fetch(issuer + '/cdn-cgi/access/certs', { redirect: 'error' });
-    if (!response.ok) throw new Error('Access key unavailable');
-    const { keys } = await response.json();
-    if (!Array.isArray(keys)) throw new Error('Invalid key set');
+  if (!cached || cached.expires < Date.now() || !cached.keys.some(k => k && k.kid === kid)) {
+    let response;
+    try {
+      response = await fetch(issuer + '/cdn-cgi/access/certs', {
+        headers: { Accept: 'application/json' }, redirect: 'error'
+      });
+    } catch { throw new AccessKeyError('certificate-fetch-failed'); }
+    if (!response.ok) throw new AccessKeyError('certificate-http-' + response.status);
+    let keys;
+    try { ({keys} = await response.json()); } catch { throw new AccessKeyError('certificate-json-invalid'); }
+    if (!Array.isArray(keys)) throw new AccessKeyError('certificate-key-set-invalid');
     cached = { keys, expires: Date.now() + 300000 };
     cache.set(issuer, cached);
   }
-  const jwk = cached.keys.find(k => k.kid === kid && k.kty === 'RSA' && (!k.alg || k.alg === 'RS256'));
-  if (!jwk) throw new Error('Unknown key');
-  return crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  const jwk = cached.keys.find(k => k && k.kid === kid && k.kty === 'RSA' &&
+    (!k.alg || k.alg === 'RS256') && (!k.use || k.use === 'sig') &&
+    typeof k.n === 'string' && typeof k.e === 'string');
+  if (!jwk) throw new AccessKeyError('certificate-key-not-found');
+  try {
+    // Import only standard public RSA key fields, excluding provider metadata.
+    return await crypto.subtle.importKey('jwk',
+      { kty: 'RSA', n: jwk.n, e: jwk.e, alg: 'RS256', ext: true, key_ops: ['verify'] },
+      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  } catch { throw new AccessKeyError('certificate-import-failed'); }
 }
 export async function ownerIdentity(req, env) {
   try {
@@ -54,12 +74,16 @@ export async function ownerIdentity(req, env) {
       return null;
     }
     const key = await getKey(issuer, header.kid);
-    const valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, fromB64(sig), encoder.encode(head + '.' + payload));
+    let valid;
+    try {
+      valid = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, fromB64(sig), encoder.encode(head + '.' + payload));
+    } catch { throw new AccessKeyError('signature-verification-error'); }
     if (!valid) console.warn('Vows owner auth denied: signature invalid');
     return valid ? { id: claims.sub, email: claims.email } : null;
-  } catch {
-    // Do not log tokens, cookies, claim values, or private data.
-    console.warn('Vows owner auth denied: validation error');
+  } catch (error) {
+    // Only log fixed failure categories, never tokens, claim values or private data.
+    console.warn('Vows owner auth denied: ' + (error instanceof AccessKeyError ? error.code : 'invalid-token'));
+
     return null;
   }
 }
