@@ -1,22 +1,22 @@
 name: Enquiry alerts CI (feature branch only)
-# Runs only for the feature branch. Never deploys: Cloudflare Workers Builds builds only `main`.
-# While .vows-patch/ exists, it applies the patch to the ACTUAL checkout, tests it, and commits the result to this branch.
+# Read-only test workflow for the enquiry e-mail alert branch and its pull request. Never deploys:
+# Cloudflare Workers Builds builds only `main`. No secrets are used.
 on:
   push:
     branches: ['feature/vows-enquiry-email-alerts']
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
 concurrency:
-  group: vows-enquiry-alerts-ci
-  cancel-in-progress: false
+  group: vows-enquiry-alerts-ci-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   verify:
-    if: github.repository == 'vowsofindialive/Vows-of-india' && github.ref == 'refs/heads/feature/vows-enquiry-email-alerts'
+    if: github.repository == 'vowsofindialive/Vows-of-india'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,26 +26,13 @@ jobs:
           node-version: 24
       - name: Record commits
         run: |
-          echo "branch head: $(git log -1 --format='%H %s')"
-          echo "origin/main: $(git log -1 --format='%H %s' origin/main)"
-          echo "merge-base:  $(git merge-base HEAD origin/main)"
+          echo "tested commit: $(git log -1 --format='%H %s')"
+          echo "origin/main:   $(git log -1 --format='%H %s' origin/main)"
           node --version
-      - name: Check committed dist/server matches a fresh build of the unpatched tree
-        run: |
-          npm run build
-          if git diff --quiet -- dist/server/index.js; then echo "DIST CHECK: committed dist/server/index.js == fresh build of this tree"; else echo "DIST CHECK: committed dist/server/index.js DIFFERS from a fresh build"; git diff --stat -- dist/server/index.js; fi
-      - name: Apply patch to the actual checkout
-        id: apply
-        run: |
-          if [ -d .vows-patch ]; then
-            node .vows-patch/patch/apply.mjs .
-            echo "applied=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "Patch already committed on this branch; testing as-is."
-            echo "applied=false" >> "$GITHUB_OUTPUT"
-          fi
       - name: npm run build
         run: npm run build
+      - name: Committed dist/server/index.js matches the fresh build
+        run: git diff --exit-code --stat -- dist/server/index.js && echo "DIST CHECK: committed dist/server/index.js == fresh build"
       - name: npm test (existing pages/assets, API, Access auth, and enquiry-alert suites)
         run: npm test
       - name: Built bundle keeps the processNotifications export
@@ -54,18 +41,5 @@ jobs:
         run: |
           npm install --no-audit --no-fund --no-save wrangler@^4
           bash build/test-migration-baseline.sh
-      - name: Diff and file hashes
-        run: |
-          git status --short
-          git diff --stat origin/main -- . ':(exclude).vows-patch'
-          sha256sum server/index.js deploy/worker.js wrangler.jsonc package.json drizzle/0003_enquiry_notifications.sql build/test-notifications.mjs build/test-migration-baseline.sh deploy/d1-migrations-baseline.sql docs/ENQUIRY-ALERTS.md
-          git diff origin/main -- server/index.js deploy/worker.js wrangler.jsonc package.json
-      - name: Commit the applied patch to this feature branch
-        if: steps.apply.outputs.applied == 'true'
-        run: |
-          git rm -r -q .vows-patch
-          git add -- server/index.js deploy/worker.js wrangler.jsonc package.json dist/server/index.js drizzle/0003_enquiry_notifications.sql build/test-notifications.mjs build/test-migration-baseline.sh deploy/d1-migrations-baseline.sql docs/ENQUIRY-ALERTS.md
-          git status --short
-          git -c user.name='vows-alerts-ci[bot]' -c user.email='vows-alerts-ci[bot]@users.noreply.github.com' commit -q -m 'Add owner e-mail alerts for new enquiries (patch applied and tested by CI on the actual checkout)'
-          git push origin HEAD:refs/heads/feature/vows-enquiry-email-alerts
-          echo "pushed $(git rev-parse HEAD)"
+      - name: Change summary against main
+        run: git diff --stat origin/main...HEAD
