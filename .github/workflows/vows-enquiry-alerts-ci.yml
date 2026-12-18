@@ -32,14 +32,18 @@ jobs:
       - name: npm run build
         run: npm run build
       - name: Committed dist/server/index.js matches the fresh build
-        run: git diff --exit-code --stat -- dist/server/index.js && echo "DIST CHECK: committed dist/server/index.js == fresh build"
+        run: |
+          git diff --exit-code --stat -- dist/server/index.js
+          echo "DIST CHECK: committed dist/server/index.js == fresh build"
       - name: npm test (existing pages/assets, API, Access auth, and enquiry-alert suites)
         run: npm test
       - name: Built bundle keeps the processNotifications export
-        run: node --input-type=module -e "import('./dist/server/index.js').then(m=>{if(typeof m.processNotifications!=='function')throw new Error('missing export');console.log('dist/server/index.js exports:',Object.keys(m).join(', '))})"
+        run: |
+          node --input-type=module -e "import('./dist/server/index.js').then(m=>{if(typeof m.processNotifications!=='function')throw new Error('missing export');console.log('dist/server/index.js exports:',Object.keys(m).join(', '))})"
       - name: Migration baseline rehearsal (disposable local D1, 12 synthetic leads, never --remote)
         run: |
           npm install --no-audit --no-fund --no-save wrangler@^4
           bash build/test-migration-baseline.sh
       - name: Change summary against main
-        run: git diff --stat origin/main...HEAD
+        run: |
+          git diff --stat origin/main...HEAD
