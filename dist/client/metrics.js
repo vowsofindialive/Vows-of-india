@@ -34,11 +34,12 @@ function setup(){
  if(allow.ads&&m.pinterest){const p=window.pintrk=function(){p.queue.push([...arguments])};p.queue=[];p.version='3.0';p('load',m.pinterest);script('https://s.pinimg.com/ct/core.js')}
 }
 function page(){return document.body?.dataset?.slug||location.pathname.split('/').filter(Boolean).pop()||'home'}
+// GA4 page views are sent once by Google's own tag (stream-level automatic page_view). A second manual page_view doubled every load, so GA4 gets no manual page_view here; first-party activity, Clarity and ad pixels still receive it.
 export function track(name){
  if(!ready){queue.push(name);return}
  if(allow.stats){
   fetch('/api/activity',{method:'POST',headers:{'content-type':'application/json'},keepalive:true,body:JSON.stringify({action:name,source:tags.source||'',campaign:tags.campaign||'',page:page(),allow:true})}).catch(()=>{});
-  if(!privatePage){window.gtag?.('event',name==='enquiry_submitted'?'generate_lead':name,{page_location:safePath,...(name==='enquiry_submitted'?{lead_source:tags.source||'unknown'}:{})});window.clarity?.('event',name)}
+  if(!privatePage){if(name!=='page_view')window.gtag?.('event',name==='enquiry_submitted'?'generate_lead':name,{page_location:safePath,...(name==='enquiry_submitted'?{lead_source:tags.source||'unknown'}:{})});window.clarity?.('event',name)}
  }
  if(allow.ads&&!privatePage){
   if(name==='page_view'){window.fbq?.('track','PageView');window.pintrk?.('page')}

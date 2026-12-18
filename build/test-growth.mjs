@@ -25,6 +25,9 @@ for(const [stats,path] of [[false,'/'],[true,'/together/'],[true,'/']]){
  marketing.ga4='G-TESTONLY';
  const {cookies,track}=await import('../dist/client/metrics.js?case='+stats+path);
  await cookies();
+ // Regression: the site must not send its own GA4 page_view (Google's automatic one is the single page view).
+ if(stats&&path==='/')assert(!window.dataLayer.some(a=>a[0]==='event'&&a[1]==='page_view'),'manual GA4 page_view must not be sent');
+ if(stats&&path==='/')assert.equal(window.dataLayer.filter(a=>a[0]==='config').length,1);
  if(window.gtag)window.gtag=(...args)=>calls.push(args);
  track('whatsapp_clicked');track('enquiry_reviewed');
  assert(!calls.some(a=>a[1]==='generate_lead'));
