@@ -1,1 +1,1 @@
-{"name":"vows-of-india","private":true,"type":"module","scripts":{"test":"node build/test.mjs && node deploy/test-auth.mjs","build":"node build/package.mjs","deploy":"wrangler deploy"},"devDependencies":{"wrangler":"^4.0.0"}}
+{"name":"vows-of-india","private":true,"type":"module","scripts":{"test":"node build/test.mjs && node deploy/test-auth.mjs && node build/test-notifications.mjs","build":"node build/package.mjs","deploy":"wrangler deploy"},"devDependencies":{"wrangler":"^4.0.0"}}

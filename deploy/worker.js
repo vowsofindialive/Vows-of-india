@@ -1,5 +1,5 @@
 // Standalone Cloudflare Worker entrypoint. Never trust public identity headers.
-import app from '../dist/server/index.js';
+import app, {processNotifications} from '../dist/server/index.js';
 import publicKeySnapshot from './access-public-keys.mjs';
 
 const decoder = new TextDecoder();
@@ -105,7 +105,12 @@ export async function ownerIdentity(req, env, snapshot = publicKeySnapshot) {
     return null;
   }
 }
-export default { async fetch(req, env) {
+export default {
+  // Retry sweep for owner e-mail alerts (cron trigger in wrangler.jsonc). Not reachable over HTTP.
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(processNotifications(env).catch(() => console.warn(JSON.stringify({ vows_notify: 'sweep_crashed' }))));
+  },
+  async fetch(req, env, ctx) {
   const path = new URL(req.url).pathname;
   const protectedPath = path === '/owner' || path.startsWith('/owner/') || path === '/api/owner' || path.startsWith('/api/owner/');
   const headers = new Headers(req.headers);
@@ -117,5 +122,5 @@ export default { async fetch(req, env) {
     headers.set('oai-authenticated-user-id', identity.id);
     headers.set('oai-authenticated-user-email', identity.email);
   }
-  return app.fetch(new Request(req, { headers }), env);
+  return app.fetch(new Request(req, { headers }), env, ctx);
 }};
