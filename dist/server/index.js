@@ -108,6 +108,8 @@ async function handle(req,env,ctx){
  if(admin||method==='POST'){
  await db.batch([stmt('DELETE FROM vows_activity WHERE date<?',new Date(now-90*day).toISOString().slice(0,10)),stmt('DELETE FROM vows_links WHERE expires<=?',now),stmt('DELETE FROM vows_leads WHERE created<=?',now-day*180),stmt('DELETE FROM vows_limits WHERE expires<=?',now)])
  }
+ const contactMatchSql="((? IS NOT NULL AND (normalized_email=? OR (normalized_email IS NULL AND json_extract(payload,'$.method')='Email' AND lower(trim(json_extract(payload,'$.contact')))=?))) OR (? IS NOT NULL AND (normalized_phone=? OR (normalized_phone IS NULL AND json_extract(payload,'$.method')='WhatsApp' AND replace(replace(replace(replace(trim(json_extract(payload,'$.contact')),' ',''),'-',''),'(',''),')','')=?))))";
+ const contactArgs=(e,p)=>[e,e,e,p,p,p];
  if(admin){
  if(method==='GET'){
  const rows=await stmt('SELECT id,created,payload,status,notes,followup FROM vows_leads WHERE created>? ORDER BY created DESC LIMIT 100 OFFSET ?',now-180*day,Math.max(0,parseInt(url.searchParams.get('offset'))||0)).all();
@@ -116,7 +118,28 @@ async function handle(req,env,ctx){
  if(!str(body.id,40))return bad();
  if(method==='DELETE'){await db.batch([stmt("DELETE FROM vows_times WHERE starts=(SELECT json_extract(payload,'$.hold') FROM vows_leads WHERE id=?)",body.id),stmt('DELETE FROM vows_leads WHERE id=?',body.id)]);return json({ok:true})}
  if(method!=='PATCH'||!codes.includes(body.status)||!str(body.notes,2000)||!str(body.followup,10))return bad();
- const result=await stmt('UPDATE vows_leads SET status=?,notes=?,followup=? WHERE id=?',body.status,body.notes,body.followup,body.id).run();return result.meta.changes?json({ok:true}):bad(404)
+ if(body.status!=='Closed'){
+  let cur=null,hasNormCols=true;
+  try{cur=await stmt('SELECT payload,normalized_email,normalized_phone FROM vows_leads WHERE id=?',body.id).first()}
+  catch{hasNormCols=false;cur=await stmt('SELECT payload FROM vows_leads WHERE id=?',body.id).first()}
+  if(!cur)return bad(404);
+  if(hasNormCols){
+   let curPayload={};try{curPayload=JSON.parse(cur.payload||'{}')}catch{}
+   const curEmail=cur.normalized_email||(curPayload.method==='Email'?normalizeEmail(curPayload.contact):normalizeEmail(curPayload.email));
+   const curPhone=cur.normalized_phone||(curPayload.method==='WhatsApp'?normalizePhone(curPayload.contact,curPayload.country||curPayload.origin):normalizePhone(curPayload.phone,curPayload.country||curPayload.origin));
+   if(curEmail||curPhone){
+    const activeDup=await stmt("SELECT 1 FROM vows_leads WHERE id<>? AND status<>'Closed' AND "+contactMatchSql+" LIMIT 1",body.id,...contactArgs(curEmail,curPhone)).first();
+    if(activeDup)return json({ok:false,duplicate:true,message:'Another active enquiry already exists for this contact.'},409);
+   }
+  }
+ }
+ try{
+  const result=await stmt('UPDATE vows_leads SET status=?,notes=?,followup=? WHERE id=?',body.status,body.notes,body.followup,body.id).run();
+  return result.meta.changes?json({ok:true}):bad(404)
+ }catch(e){
+  if(String(e?.message||'').includes('UNIQUE'))return json({ok:false,duplicate:true,message:'Another active enquiry already exists for this contact.'},409);
+  throw e
+ }
  }
  if(method!=='POST'||!['/api/share','/api/enquiry'].includes(p))return bad(404);
  const bucket=await hash((req.headers.get('cf-connecting-ip')||'unknown')+p+Math.floor(now/600000));
@@ -132,25 +155,149 @@ async function handle(req,env,ctx){
  }
  const {id,method:channel,contact,message,consent,company}=body;
  if(company||consent!==true||!str(id,36)||!/^[a-f0-9-]{36}$/.test(id)||!clean(body.name,45)||!clean(body.origin,80)||!clean(message,7000)||!clean(contact,150))return bad();
- if(channel==='Email'?!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact):channel!=='WhatsApp'||!/^\+[1-9]\d{6,14}$/.test(contact.replaceAll(' ','')))return bad();
- const lead={method:channel,contact,message,consent,campaign:{}};
+ const countryHint=clean(body.country,160)||clean(body.origin,80);
+ let normalizedEmail=null,normalizedPhone=null;
+ if(channel==='Email'){
+  normalizedEmail=normalizeEmail(contact);
+  if(!normalizedEmail)return bad();
+ }else if(channel==='WhatsApp'){
+  normalizedPhone=normalizePhone(contact,countryHint);
+  if(!normalizedPhone)return bad();
+ }else return bad();
+ if(body.email!==undefined&&clean(body.email,150)){
+  const extraEmail=normalizeEmail(body.email);
+  if(!extraEmail)return bad();
+  if(!normalizedEmail)normalizedEmail=extraEmail;
+ }
+ if(body.phone!==undefined&&clean(body.phone,150)){
+  const extraPhone=normalizePhone(body.phone,countryHint);
+  if(!extraPhone)return bad();
+  if(!normalizedPhone)normalizedPhone=extraPhone;
+ }
+ const lead={method:channel,contact:channel==='WhatsApp'?normalizedPhone:normalizedEmail,message,consent,campaign:{}};
+ if(normalizedEmail)lead.email=normalizedEmail;
+ if(normalizedPhone)lead.phone=normalizedPhone;
  for(const k of ['name','origin','country','destination','guests','slot','utc'])lead[k]=clean(body[k],160);
  for(const k of ['source','medium','campaign','content','term'])lead.campaign[k]=tag(body.campaign?.[k]);
+ const DUP_MSG="We've already received an enquiry with these contact details. Our team will get in touch with you soon.";
+ const dupGuard="NOT EXISTS (SELECT 1 FROM vows_leads WHERE status<>'Closed' AND "+contactMatchSql+") AND (SELECT count(*) FROM vows_leads WHERE created>? AND "+contactMatchSql+")<3";
+ const cArgs=contactArgs(normalizedEmail,normalizedPhone);
+ const dupArgs=[...cArgs,now-day,...cArgs];
  if(body.hold){
   const ms=Date.parse(body.hold);
   if(!canOffer(ms)||new Date(ms).toISOString()!==body.hold||body.hold!==lead.utc)return bad(409);
   lead.hold=ms;
-  const fingerprint=await hash(contact+message+body.hold);
-  const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint,status) SELECT ?,?,?,?,? FROM vows_times WHERE starts=?',id,now,JSON.stringify(lead),fingerprint,'Consultation Scheduled',ms));
-  const saved=await stmt('SELECT 1 FROM vows_leads WHERE id=? AND fingerprint=?',id,fingerprint).first();
-  if(saved&&made.inserted&&made.queued)notifyLater(id);
-  return saved?json({received:true,reserved:true}):bad(409)
+  const fingerprint=await hash((normalizedEmail||'')+'|'+(normalizedPhone||'')+'|'+message+'|'+body.hold);
+  const sameRetry=await stmt('SELECT 1 FROM vows_leads WHERE id=? AND fingerprint=?',id,fingerprint).first();
+  if(sameRetry)return json({received:true,reserved:true});
+  const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint,status,normalized_email,normalized_phone) SELECT ?,?,?,?,?,?,? FROM vows_times WHERE starts=? AND '+dupGuard,id,now,JSON.stringify(lead),fingerprint,'Consultation Scheduled',normalizedEmail,normalizedPhone,ms,...dupArgs));
+  if(made.inserted){if(made.queued)notifyLater(id);return json({received:true,reserved:true})}
+  const dup=await stmt("SELECT 1 FROM vows_leads WHERE (status<>'Closed' OR created>?) AND "+contactMatchSql+" LIMIT 1",now-day,...cArgs).first();
+  return dup?json({ok:false,duplicate:true,message:DUP_MSG},409):bad(409)
  }
- const fingerprint=await hash(contact+message);
- const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vows_leads WHERE fingerprint=? AND created>?)',id,now,JSON.stringify(lead),fingerprint,fingerprint,now-600000));
- const exists=await stmt('SELECT 1 FROM vows_leads WHERE fingerprint=? AND (id=? OR created>?)',fingerprint,id,now-600000).first();
- if(exists&&made.inserted&&made.queued)notifyLater(id);
- return exists?json({received:true}):bad(409)
+ const fingerprint=await hash((normalizedEmail||'')+'|'+(normalizedPhone||'')+'|'+message);
+ const sameRetry=await stmt('SELECT 1 FROM vows_leads WHERE id=? AND fingerprint=?',id,fingerprint).first();
+ if(sameRetry)return json({received:true});
+ const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint,normalized_email,normalized_phone) SELECT ?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vows_leads WHERE fingerprint=? AND created>?) AND '+dupGuard,id,now,JSON.stringify(lead),fingerprint,normalizedEmail,normalizedPhone,fingerprint,now-600000,...dupArgs));
+ if(made.inserted){if(made.queued)notifyLater(id);return json({received:true})}
+ const dup=await stmt("SELECT 1 FROM vows_leads WHERE (status<>'Closed' OR created>?) AND "+contactMatchSql+" LIMIT 1",now-day,...cArgs).first();
+ return dup?json({ok:false,duplicate:true,message:DUP_MSG},409):bad(409)
+}
+// ---- Contact normalization (email + country-aware E.164 phone) ----
+export function normalizeEmail(value){
+ if(typeof value!=='string')return null;
+ const s=value.trim().toLowerCase();
+ return s&&s.length<=150&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)?s:null;
+}
+const PHONE_META=[
+ {cc:'44',t0:true,min:9,max:10,k:['united kingdom','uk','u.k.','great britain','gb','england','scotland','wales','london','manchester','edinburgh','birmingham']},
+ {cc:'1',t0:false,min:10,max:10,k:['united states','usa','u.s.a.','us','u.s.','america','canada','ca','new york','los angeles','chicago','san francisco','boston','seattle','toronto','vancouver','montreal']},
+ {cc:'91',t0:true,min:10,max:10,k:['india','in','bharat','mumbai','delhi','new delhi','bengaluru','bangalore','jaipur','udaipur','goa','kerala','chennai','hyderabad','kolkata','pune','ahmedabad']},
+ {cc:'61',t0:true,min:9,max:9,k:['australia','au','sydney','melbourne','brisbane','perth']},
+ {cc:'971',t0:true,min:8,max:9,k:['united arab emirates','uae','ae','dubai','abu dhabi','sharjah']},
+ {cc:'65',t0:false,min:8,max:8,k:['singapore','sg']},
+ {cc:'49',t0:true,min:7,max:12,k:['germany','de','deutschland','berlin','munich','frankfurt','hamburg']},
+ {cc:'33',t0:true,min:9,max:9,k:['france','fr','paris','lyon','marseille','nice']},
+ {cc:'39',t0:false,min:8,max:11,k:['italy','it','italia','rome','roma','milan','milano','venice','florence']},
+ {cc:'34',t0:false,min:9,max:9,k:['spain','es','espana','madrid','barcelona']},
+ {cc:'31',t0:true,min:9,max:9,k:['netherlands','nl','holland','amsterdam','rotterdam']},
+ {cc:'41',t0:true,min:9,max:9,k:['switzerland','ch','zurich','geneva','basel']},
+ {cc:'353',t0:true,min:7,max:9,k:['ireland','ie','dublin','cork']},
+ {cc:'64',t0:true,min:8,max:10,k:['new zealand','nz','auckland','wellington']},
+ {cc:'27',t0:true,min:9,max:9,k:['south africa','za','johannesburg','cape town','durban']},
+ {cc:'966',t0:true,min:9,max:9,k:['saudi arabia','sa','riyadh','jeddah']},
+ {cc:'974',t0:false,min:8,max:8,k:['qatar','qa','doha']},
+ {cc:'965',t0:false,min:8,max:8,k:['kuwait','kw']},
+ {cc:'968',t0:false,min:8,max:8,k:['oman','om','muscat']},
+ {cc:'973',t0:false,min:8,max:8,k:['bahrain','bh','manama']},
+ {cc:'60',t0:true,min:9,max:10,k:['malaysia','my','kuala lumpur']},
+ {cc:'66',t0:true,min:9,max:9,k:['thailand','th','bangkok','phuket']},
+ {cc:'62',t0:true,min:9,max:12,k:['indonesia','id','jakarta','bali']},
+ {cc:'81',t0:true,min:9,max:10,k:['japan','jp','tokyo','osaka','kyoto']},
+ {cc:'82',t0:true,min:9,max:10,k:['south korea','korea','kr','seoul']},
+ {cc:'7',t0:false,t8:true,min:10,max:10,k:['russia','ru','moscow','saint petersburg']},
+ {cc:'55',t0:true,min:10,max:11,k:['brazil','br','sao paulo','rio de janeiro']},
+ {cc:'52',t0:false,min:10,max:10,k:['mexico','mx','mexico city']},
+ {cc:'230',t0:false,min:7,max:8,k:['mauritius','mu']},
+ {cc:'254',t0:true,min:9,max:9,k:['kenya','ke','nairobi']},
+ {cc:'234',t0:true,min:10,max:10,k:['nigeria','ng','lagos','abuja']},
+ {cc:'852',t0:false,min:8,max:8,k:['hong kong','hk']},
+ {cc:'43',t0:true,min:7,max:12,k:['austria','at','vienna']},
+ {cc:'32',t0:true,min:8,max:9,k:['belgium','be','brussels']},
+ {cc:'46',t0:true,min:7,max:10,k:['sweden','se','stockholm']},
+ {cc:'47',t0:false,min:8,max:8,k:['norway','no','oslo']},
+ {cc:'45',t0:false,min:8,max:8,k:['denmark','dk','copenhagen']},
+ {cc:'351',t0:false,min:9,max:9,k:['portugal','pt','lisbon','porto']}
+];
+function countryRule(hint){
+ if(typeof hint!=='string')return null;
+ const norm=hint.trim().toLowerCase().replace(/[^a-z0-9.\s]/g,' ').replace(/\s+/g,' ').trim();
+ if(!norm)return null;
+ for(const m of PHONE_META)if(m.k.includes(norm))return m;
+ for(const m of PHONE_META)for(const k of m.k)if(k.length>2&&norm.includes(k))return m;
+ return null;
+}
+export function normalizePhone(value,countryHint=''){
+ if(typeof value!=='string')return null;
+ const compact=value.trim().replace(/[\s().-]+/g,'');
+ if(!compact||!/^\+?\d+$/.test(compact))return null;
+ const rule=countryRule(countryHint);
+ const stripExplicitTrunk0=digits=>{
+  for(const m of PHONE_META){
+   if(m.t0&&digits.startsWith(m.cc+'0')){
+    const rest=digits.slice(m.cc.length+1);
+    if(rest.length>=m.min&&rest.length<=m.max)return m.cc+rest;
+   }
+  }
+  return digits;
+ };
+ if(compact.startsWith('+')){
+  const digits=stripExplicitTrunk0(compact.slice(1));
+  return /^[1-9]\d{6,14}$/.test(digits)?'+'+digits:null;
+ }
+ if(compact.startsWith('00')){
+  const digits=stripExplicitTrunk0(compact.slice(2));
+  return /^[1-9]\d{6,14}$/.test(digits)?'+'+digits:null;
+ }
+ if(rule&&rule.cc==='1'&&compact.startsWith('011')){
+  const digits=compact.slice(3);
+  return /^[1-9]\d{6,14}$/.test(digits)?'+'+digits:null;
+ }
+ if(!rule)return null;
+ let nat=compact;
+ if(nat.startsWith(rule.cc)){
+  const after=nat.slice(rule.cc.length);
+  const cleanAfter=rule.t0&&after.startsWith('0')?after.slice(1):after;
+  if(cleanAfter.length>=rule.min&&cleanAfter.length<=rule.max){
+   const full=rule.cc+cleanAfter;
+   return /^[1-9]\d{6,14}$/.test(full)?'+'+full:null;
+  }
+ }
+ if(rule.t0&&nat.startsWith('0'))nat=nat.slice(1);
+ else if(rule.t8&&nat.startsWith('8')&&nat.length===11)nat=nat.slice(1);
+ if(nat.length<rule.min||nat.length>rule.max)return null;
+ const full=rule.cc+nat;
+ return /^[1-9]\d{6,14}$/.test(full)?'+'+full:null;
 }
 // ---- Owner Android Web Push alerts for new enquiries ----
 // Delivery is AT-LEAST-ONCE, bounded and tracked in vows_notifications.

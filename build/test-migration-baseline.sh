@@ -16,10 +16,10 @@ echo "== migrations list BEFORE baseline (shows why apply must not be run yet):"
 $W d1 migrations list DB --local --persist-to "$STATE" 2>&1 | grep -E '\.sql' | tr -d '│ ' | sed 's/^/  pending: /'
 x --file deploy/d1-migrations-baseline.sql >/dev/null
 echo "== migrations list AFTER baseline:"
-PENDING="$($W d1 migrations list DB --local --persist-to "$STATE" 2>&1 | grep -E '\.sql' | tr -d '│ ')"; echo "$PENDING" | sed 's/^/  pending: /'
-[ "$PENDING" = "0003_enquiry_notifications.sql" ] || { echo "FAIL: expected only 0003 pending"; exit 1; }
+PENDING="$($W d1 migrations list DB --local --persist-to "$STATE" 2>&1 | grep -E '\.sql' | tr -d '│ ' | tr '\n' ',' | sed 's/,$//')"; echo "$PENDING" | sed 's/^/  pending: /'
+[ "$PENDING" = "0003_enquiry_notifications.sql,0004_duplicate_enquiry_prevention.sql" ] || { echo "FAIL: expected 0003 and 0004 pending, got $PENDING"; exit 1; }
 x --file deploy/d1-migrations-baseline.sql >/dev/null   # re-running the baseline is harmless
-$W d1 migrations apply DB --local --persist-to "$STATE" 2>&1 | grep -E '0003|commands executed' | tr -s ' '
+$W d1 migrations apply DB --local --persist-to "$STATE" 2>&1 | grep -E '0003|0004|commands executed' | tr -s ' '
 $W d1 migrations apply DB --local --persist-to "$STATE" 2>&1 | grep -E 'No migrations to apply' | tr -s ' '
 AFTER="$(val 'SELECT id,created,payload,status,notes,followup,fingerprint FROM vows_leads ORDER BY id')"
 [ "$BEFORE" = "$AFTER" ] && echo "12 leads byte-identical before/after: yes" || { echo "FAIL: leads changed"; exit 1; }

@@ -23,7 +23,7 @@ for (const level of ['log', 'warn', 'error', 'info']) {
 const say = m => process.stdout.write(m + '\n');
 
 const origin = 'https://vowsofindia.live';
-const migrations = ['0000_vows', '0001_planning', '0002_consultations', '0003_enquiry_notifications'].map(n => fs.readFileSync('drizzle/' + n + '.sql', 'utf8'));
+const migrations = ['0000_vows', '0001_planning', '0002_consultations', '0003_enquiry_notifications', '0004_duplicate_enquiry_prevention'].map(n => fs.readFileSync('drizzle/' + n + '.sql', 'utf8'));
 const BACKOFF = [60000, 300000, 900000, 3600000, 10800000, 21600000, 43200000];
 
 const {privateKey, publicKey} = generateKeyPairSync('ec', {namedCurve: 'prime256v1'});
@@ -35,7 +35,12 @@ const vapidVerifyKey = await webcrypto.subtle.importKey('spki', publicKey.export
 const DEFAULT_ENDPOINT = 'https://fcm.googleapis.com/fcm/send/example-device-1';
 const makeSub = (endpoint = DEFAULT_ENDPOINT) => ({endpoint, keys: {p256dh: vapidPublicKey, auth: 'AQIDBAUGBwgJCgsMDQ4PEA'}});
 
-function makeDb(applied = 4) { const db = new DatabaseSync(':memory:'); migrations.slice(0, applied).forEach(sql => db.exec(sql)); return db; }
+function makeDb(applied = 5) {
+  const db = new DatabaseSync(':memory:');
+  if (applied === 'no0003') [0, 1, 2, 4].forEach(i => db.exec(migrations[i]));
+  else migrations.slice(0, applied).forEach(sql => db.exec(sql));
+  return db;
+}
 function d1(db, hooks) {
   return {
     prepare(sql) {
@@ -81,11 +86,11 @@ function fakePush() {
   return push;
 }
 
-function setup({applied = 4, vapid = true, subscribed = true} = {}) {
+function setup({applied = 5, vapid = true, subscribed = true} = {}) {
   const raw = makeDb(applied), push = fakePush(), hooks = {};
   const env = {VOWS_OWNER_EMAIL: 'owner@example.invalid', DB: d1(raw, hooks)};
   if (vapid) { env.VAPID_PRIVATE_KEY = vapidPrivatePem; env.VAPID_PUBLIC_KEY = vapidPublicKey; }
-  if (applied >= 4 && subscribed) {
+  if ((applied === 5) && subscribed) {
     const now = Date.now();
     raw.prepare('INSERT INTO vows_push_subscriptions (endpoint,p256dh,auth,created,updated) VALUES (?,?,?,?,?)')
       .run(DEFAULT_ENDPOINT, vapidPublicKey, 'AQIDBAUGBwgJCgsMDQ4PEA', now, now);
@@ -189,7 +194,9 @@ try {
   {
     const t = setup(), e = enq();
     for (let i = 0; i < 3; i++) assert.equal((await call(t, '/api/enquiry', e)).status, 200);
-    assert.equal((await call(t, '/api/enquiry', {...e, id: crypto.randomUUID()})).status, 200);
+    const dupRes = await call(t, '/api/enquiry', {...e, id: crypto.randomUUID()});
+    assert.equal(dupRes.status, 409);
+    assert.equal((await dupRes.json()).duplicate, true);
     await flush(t.ctx);
     assert.equal(count(t, 'vows_leads'), 1); assert.equal(count(t, 'vows_notifications'), 1); assert.equal(t.push.sent.length, 1);
 
@@ -328,7 +335,8 @@ try {
     const t = setup(), e = enq(); t.push.delay = 15;
     const same = Array.from({length: 8}, () => call(t, '/api/enquiry', e));
     const other = Array.from({length: 8}, () => call(t, '/api/enquiry', {...e, id: crypto.randomUUID()}));
-    for (const r of await Promise.all([...same, ...other])) assert.equal(r.status, 200);
+    for (const r of await Promise.all(same)) assert.equal(r.status, 200);
+    for (const r of await Promise.all(other)) assert([200, 409].includes(r.status));
     await Promise.all([flush(t.ctx), processNotifications(t.env), processNotifications(t.env), processNotifications(t.env)]);
     await flush(t.ctx);
     assert.equal(count(t, 'vows_leads'), 1); assert.equal(count(t, 'vows_notifications'), 1); assert.equal(t.push.calls, 1);
@@ -386,7 +394,7 @@ try {
     await processNotifications(t.env);
     assert.equal(count(t, 'vows_notifications'), 1); assert.equal(t.push.calls, 1);
 
-    const early = setup({applied: 3});
+    const early = setup({applied: 'no0003'});
     assert.equal((await call(early, '/api/enquiry', enq())).status, 200); await flush(early.ctx);
     assert.equal(count(early, 'vows_leads'), 1); assert.equal(early.push.calls, 0);
     assert.equal(await processNotifications(early.env).then(s => s.due), 0);
