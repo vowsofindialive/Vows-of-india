@@ -39,38 +39,70 @@ try{
 }catch(e){status.textContent=e.message==='403'?'Sign in with the authorized owner account.':'Unable to load enquiries. Try again later.';const a=link('Sign in','/owner/');a.target='_top';$('actions').append(a)}
 
 // Owner-only, opt-in Android Chrome Web Push. Never prompts before an explicit click.
-const pushStatus=$('push-status'),pushEnable=$('push-enable'),pushDisable=$('push-disable'),pushHealth=$('push-health');
+const pushStatus=$('push-status'),pushEnable=$('push-enable'),pushDisable=$('push-disable'),pushTestLocal=$('push-test-local'),pushHealth=$('push-health'),pushDiag=$('push-diag');
 const pushSupported=!!(window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window);
 const fromB64=s=>{const b=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4));return Uint8Array.from(b,c=>c.charCodeAt(0))};
 const sha256=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
-async function refreshPush(){
- if(!pushSupported){pushStatus.textContent='This browser does not support Web Push. Use Android Chrome over HTTPS.';return}
+let lastPushError='';
+function writeDiag(info){if(pushDiag)pushDiag.textContent=Object.entries(info).map(([k,v])=>k+': '+v).join('\n')}
+async function refreshPush(preserveStatus=false){
+ const diag={
+  secureContext:window.isSecureContext,
+  notificationPermission:'Notification' in window?Notification.permission:'unsupported',
+  serviceWorkerSupported:'serviceWorker' in navigator,
+  pushManagerSupported:'PushManager' in window,
+  swScope:'none',
+  swState:'none',
+  swControlled:!!navigator.serviceWorker?.controller,
+  browserSubscription:'none',
+  serverMatch:'n/a',
+  lastError:lastPushError||'none'
+ };
+ if(!pushSupported){if(!preserveStatus)pushStatus.textContent='This browser does not support Web Push. Use Android Chrome over HTTPS.';writeDiag(diag);return}
  try{
   const config=await api('owner/push');
-  if(config.installed===false){pushStatus.textContent='Push notifications database migration is pending.';return}
-  if(!config.configured){pushStatus.textContent='Push is not configured on the server yet.';return}
+  if(config.installed===false){if(!preserveStatus)pushStatus.textContent='Push notifications database migration is pending.';writeDiag(diag);return}
+  if(!config.configured){if(!preserveStatus)pushStatus.textContent='Push is not configured on the server yet.';writeDiag(diag);return}
   const registration=await navigator.serviceWorker.register('/owner/push-sw.js',{scope:'/owner/'});
-  const subscription=await registration.pushManager.getSubscription();
-  const isActive=!!(subscription&&config.activeEndpointHash&&await sha256(subscription.endpoint)===config.activeEndpointHash);
-  pushStatus.textContent=isActive?'Notifications enabled on this device.':subscription?(config.subscribed?'Another device is currently registered. Tap Enable to switch alerts to this device.':'This subscription was cleared or expired. Tap Enable to re-subscribe.'):(config.subscribed?'Notifications are off on this device (another device is registered).':'Notifications are off on this device.');
+  const ready=await Promise.race([navigator.serviceWorker.ready,new Promise((_,rej)=>setTimeout(()=>rej(Error('Service worker activation timed out.')),5000))]).catch(()=>registration);
+  const sw=ready.active||ready.waiting||ready.installing;
+  diag.swScope=ready.scope||'none';
+  diag.swState=sw?sw.state:'none';
+  diag.swControlled=!!navigator.serviceWorker.controller;
+  const subscription=await ready.pushManager.getSubscription();
+  const localHash=subscription?await sha256(subscription.endpoint):null;
+  const isActive=!!(subscription&&config.activeEndpointHash&&localHash===config.activeEndpointHash);
+  diag.browserSubscription=subscription?subscription.endpoint.slice(0,42)+'… ('+localHash.slice(0,12)+')':'none';
+  diag.serverMatch=subscription?(isActive?'true':'false (server='+(config.activeEndpointHash?config.activeEndpointHash.slice(0,12):'none')+')'):(config.subscribed?'none locally; another device registered':'none');
+  if(!preserveStatus)pushStatus.textContent=isActive?'Notifications enabled on this device.':subscription?(config.subscribed?'Another device is currently registered. Tap Enable to switch alerts to this device.':'This subscription was cleared or expired. Tap Enable to re-subscribe.'):(config.subscribed?'Notifications are off on this device (another device is registered).':'Notifications are off on this device.');
   pushEnable.hidden=isActive;pushDisable.hidden=!isActive;
+  if(pushTestLocal)pushTestLocal.hidden=!ready.active;
   try{
    const h=await api('owner/notifications');
-   if(h.installed){const pending=(h.counts?.queued||0)+(h.counts?.retry||0)+(h.counts?.sending||0);pushHealth.textContent=h.disabled?'Alerts are currently paused.':'Alert queue active · '+(h.counts?.accepted||0)+' accepted · '+pending+' pending · '+(h.counts?.failed||0)+' failed';}
+   if(h.installed){const pending=(h.counts?.queued||0)+(h.counts?.retry||0)+(h.counts?.sending||0);pushHealth.textContent=h.disabled?'Alerts are currently paused.':'Alert queue active · '+(h.counts?.accepted||0)+' accepted · '+pending+' pending · '+(h.counts?.failed||0)+' failed';diag.queue='accepted='+(h.counts?.accepted||0)+' pending='+pending+' failed='+(h.counts?.failed||0)+(h.disabled?' (paused)':'');}
   }catch{}
+  writeDiag(diag);
+  if(pushTestLocal)pushTestLocal.onclick=async()=>{
+   pushTestLocal.disabled=true;try{
+    if(Notification.permission!=='granted'){if(await Notification.requestPermission()!=='granted')throw Error('Notification permission is '+Notification.permission+'. Enable notifications in Chrome site settings.');}
+    const activeReg=await navigator.serviceWorker.ready;
+    await activeReg.showNotification('Vows of India — Local Display Test',{body:'Local Service Worker notification succeeded. If you see no popup, check Android Chrome and OS notification settings.',tag:'vows-local-test-'+Date.now(),data:{url:'/owner/'}});
+    lastPushError='';pushStatus.textContent='Local notification displayed by Service Worker. Check your Android notification shade.';
+   }catch(e){lastPushError=e?.message||String(e);pushStatus.textContent='Local notification test failed: '+lastPushError}finally{pushTestLocal.disabled=false;await refreshPush(true)}
+  };
   pushEnable.onclick=async()=>{
    pushEnable.disabled=true;try{
     if(await Notification.requestPermission()!=='granted')throw Error('Permission denied. Enable notifications in Android Chrome settings.');
-    const prev=await registration.pushManager.getSubscription();
+    const prev=await ready.pushManager.getSubscription();
     if(prev)await prev.unsubscribe();
-    const sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromB64(config.publicKey)});
+    const sub=await ready.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromB64(config.publicKey)});
     try{await api('owner/push',{subscription:sub.toJSON()},'POST')}catch(e){await sub.unsubscribe();throw e}
-    await refreshPush();
-   }catch(e){pushStatus.textContent=e.message||'Could not enable notifications.'}finally{pushEnable.disabled=false}
+    lastPushError='';await refreshPush();
+   }catch(e){lastPushError=e?.message||String(e);pushStatus.textContent=lastPushError||'Could not enable notifications.';writeDiag({...diag,lastError:lastPushError})}finally{pushEnable.disabled=false}
   };
   pushDisable.onclick=async()=>{
-   pushDisable.disabled=true;try{const sub=await registration.pushManager.getSubscription();if(sub){await api('owner/push',{endpoint:sub.endpoint},'DELETE');await sub.unsubscribe()}await refreshPush()}catch{pushStatus.textContent='Could not disable notifications.'}finally{pushDisable.disabled=false}
+   pushDisable.disabled=true;try{const sub=await ready.pushManager.getSubscription();if(sub){await api('owner/push',{endpoint:sub.endpoint},'DELETE');await sub.unsubscribe()}lastPushError='';await refreshPush()}catch(e){lastPushError=e?.message||String(e);pushStatus.textContent='Could not disable notifications.';writeDiag({...diag,lastError:lastPushError})}finally{pushDisable.disabled=false}
   };
- }catch{pushStatus.textContent='Sign in to manage notifications.';pushEnable.hidden=true;pushDisable.hidden=true}
+ }catch(e){lastPushError=e?.message||String(e);pushStatus.textContent='Sign in to manage notifications.';pushEnable.hidden=true;pushDisable.hidden=true;if(pushTestLocal)pushTestLocal.hidden=true;writeDiag({...diag,lastError:lastPushError})}
 }
 refreshPush();

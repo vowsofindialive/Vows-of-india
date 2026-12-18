@@ -534,12 +534,13 @@ try {
 
     const sw = fs.readFileSync('dist/client/owner/push-sw.js', 'utf8');
     assert(!sw.includes('/favicon.ico'), 'service worker must not reference nonexistent favicon.ico');
-    assert(sw.includes("showNotification('Vows of India — New Wedding Enquiry'") && sw.includes('/owner/'));
+    assert(!sw.includes('renotify:true'), 'avoid tag/renotify notification replacement suppression');
+    assert(sw.includes('showNotification(title') && sw.includes('Vows of India — New Wedding Enquiry') && sw.includes('/owner/'));
     for (const bad of PII) assert(!sw.includes(bad));
     const ownerHtml = fs.readFileSync('dist/client/owner/index.html', 'utf8');
-    assert(ownerHtml.includes('id="push-setup"') && ownerHtml.includes('id="push-enable"') && ownerHtml.includes('id="push-disable"'));
+    assert(ownerHtml.includes('id="push-setup"') && ownerHtml.includes('id="push-enable"') && ownerHtml.includes('id="push-disable"') && ownerHtml.includes('id="push-test-local"') && ownerHtml.includes('id="push-diag"'));
     const ownerJs = fs.readFileSync('dist/client/owner/app.js', 'utf8');
-    assert(ownerJs.includes('/owner/push-sw.js') && ownerJs.includes('activeEndpointHash'));
+    assert(ownerJs.includes('/owner/push-sw.js') && ownerJs.includes('activeEndpointHash') && ownerJs.includes('showNotification') && ownerJs.includes('pushDiag'));
     say('16 wiring, service worker, owner UI, additive migration, baseline checks: passed');
   }
 
