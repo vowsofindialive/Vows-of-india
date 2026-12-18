@@ -7,13 +7,13 @@ const str=(v,n)=>typeof v==='string'&&v.length<=n;
 const clean=(s,n=100)=>str(s,n)?s.trim():'';
 const tag=s=>/^[a-zA-Z][\w.-]{0,59}$/.test(clean(s))?s:'';
 const codes=['New','Contacted','Interested','Consultation Scheduled','Proposal Sent','Confirmed','Closed'];
-async function handle(req,env){
+async function handle(req,env,ctx){
  const url=new URL(req.url),p=url.pathname,method=req.method;
  if(!p.startsWith('/api/')){
   if(env.ASSETS)return env.ASSETS.fetch(req);
   return new Response('<title>Vows of India</title><h1>We could not find this page.</h1><a href="/">Explore India</a>',{status:404,headers:{'Content-Type':'text/html;charset=utf-8'}})
  }
- const admin=['/api/owner','/api/owner/settings','/api/owner/report','/api/owner/times'].includes(p);
+ const admin=['/api/owner','/api/owner/settings','/api/owner/report','/api/owner/times','/api/owner/notifications','/api/owner/push'].includes(p);
  if(admin&&(!env.VOWS_OWNER_EMAIL||!req.headers.get('oai-authenticated-user-id')||req.headers.get('oai-authenticated-user-email')?.toLowerCase()!==env.VOWS_OWNER_EMAIL.toLowerCase()))return bad(403);
  let body={};
  if(method!=='GET'){
@@ -23,6 +23,19 @@ async function handle(req,env){
  }
  const db=env.DB,now=Date.now(),stmt=(s,...args)=>db.prepare(s).bind(...args);
  const halfHour=1800000;
+ // Owner alert: the notification row is created in the SAME D1 batch as the lead, only if this request really inserted the lead.
+ const enqueue=leadId=>stmt("INSERT OR IGNORE INTO vows_notifications (id,lead_id,status,attempts,next_attempt,lease_until,last_attempt,error,provider_ref,created,updated) SELECT 'enq-'||id,id,'queued',0,?,0,0,'','',?,? FROM vows_leads WHERE id=? AND created=? AND created>=COALESCE((SELECT value FROM vows_notify_meta WHERE key='enabled_from'),9007199254740991) AND "+NOTIFY_ON,now,now,now,leadId,now);
+ // If the combined batch fails, the enquiry is still saved exactly as before; the enqueue is retried once and a failure is logged,
+ // counted (enqueue_failures) and recovered by the cron sweep, which adopts recent un-queued leads.
+ const addLead=async(leadId,insert)=>{
+  try{const r=await db.batch([insert,enqueue(leadId)]);return {inserted:r[0].meta.changes>0,queued:r[1].meta.changes>0}}
+  catch{
+   const inserted=(await insert.run()).meta.changes>0;let queued=false;
+   if(inserted){try{queued=(await enqueue(leadId).run()).meta.changes>0}catch{notifyLog('enqueue_failed',{ref:notifyRef(leadId)});await metaSet(db,'enqueue_failures',1,true)}}
+   return {inserted,queued}
+  }
+ };
+ const notifyLater=leadId=>{const job=deliver(env,leadId).catch(e=>notifyLog('deliver_error',{code:errCode(e)}));if(ctx&&typeof ctx.waitUntil==='function')ctx.waitUntil(job)};
  const canOffer=ms=>Number.isSafeInteger(ms)&&ms%halfHour===0&&ms>=now+halfHour&&ms<now+180*day;
  if(p==='/api/times'&&method==='GET'){
   const rows=await stmt("SELECT starts FROM vows_times WHERE starts>=? AND NOT EXISTS(SELECT 1 FROM vows_leads WHERE json_extract(payload,'$.hold')=starts) ORDER BY starts LIMIT 200",now+halfHour).all();
@@ -51,6 +64,8 @@ async function handle(req,env){
   await stmt('INSERT INTO vows_settings VALUES(1,?) ON CONFLICT(id) DO UPDATE SET preferences=excluded.preferences',JSON.stringify(out)).run();
   return json({saved:true})
  }
+ if(p==='/api/owner/notifications')return notifyAdmin(db,method,body,now);
+ if(p==='/api/owner/push')return pushAdmin(req,env,method,body,now);
  if(p==='/api/owner/report'){
   if(method!=='GET')return bad(405);
   const from=new Date(now-29*day).toISOString().slice(0,10);
@@ -110,13 +125,190 @@ async function handle(req,env){
   if(!canOffer(ms)||new Date(ms).toISOString()!==body.hold||body.hold!==lead.utc)return bad(409);
   lead.hold=ms;
   const fingerprint=await hash(contact+message+body.hold);
-  await stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint,status) SELECT ?,?,?,?,? FROM vows_times WHERE starts=?',id,now,JSON.stringify(lead),fingerprint,'Consultation Scheduled',ms).run();
+  const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint,status) SELECT ?,?,?,?,? FROM vows_times WHERE starts=?',id,now,JSON.stringify(lead),fingerprint,'Consultation Scheduled',ms));
   const saved=await stmt('SELECT 1 FROM vows_leads WHERE id=? AND fingerprint=?',id,fingerprint).first();
+  if(saved&&made.inserted&&made.queued)notifyLater(id);
   return saved?json({received:true,reserved:true}):bad(409)
  }
  const fingerprint=await hash(contact+message);
- await stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vows_leads WHERE fingerprint=? AND created>?)',id,now,JSON.stringify(lead),fingerprint,fingerprint,now-600000).run();
+ const made=await addLead(id,stmt('INSERT OR IGNORE INTO vows_leads (id,created,payload,fingerprint) SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM vows_leads WHERE fingerprint=? AND created>?)',id,now,JSON.stringify(lead),fingerprint,fingerprint,now-600000));
  const exists=await stmt('SELECT 1 FROM vows_leads WHERE fingerprint=? AND (id=? OR created>?)',fingerprint,id,now-600000).first();
+ if(exists&&made.inserted&&made.queued)notifyLater(id);
  return exists?json({received:true}):bad(409)
 }
-export default {async fetch(req,env){try{return await handle(req,env)}catch{return bad(503)}}};
+// ---- Owner Android Web Push alerts for new enquiries ----
+// Delivery is AT-LEAST-ONCE, bounded and tracked in vows_notifications.
+// Data-free Web Push: the service worker displays a generic notification. No customer PII is transmitted.
+const NOTIFY_MAX_TRIES=8,NOTIFY_LEASE=120000,NOTIFY_HOURLY_CAP=20,NOTIFY_MAX_AGE=7*day,NOTIFY_THROTTLE_WAIT=600000;
+const NOTIFY_BACKOFF=[60000,300000,900000,3600000,10800000,21600000,43200000];
+// Errors that retrying cannot fix. Everything else is retried within the bound above.
+const NOTIFY_PERMANENT=new Set(['E_SUBSCRIPTION_GONE','E_PUSH_REJECTED']);
+const NOTIFY_ON="NOT EXISTS(SELECT 1 FROM vows_notify_meta WHERE key='disabled' AND value<>0)";
+const NOTIFY_STATES=['queued','sending','retry','accepted','failed','skipped'];
+const notifyRef=id=>'VOI-'+(typeof id==='string'&&/^[a-f0-9-]{8,36}$/.test(id)?id.replaceAll('-','').slice(0,8).toUpperCase():'UNKNOWN');
+// Operational log line: fixed event names, error codes, counts and the public reference only. Never payloads, addresses or secrets.
+function notifyLog(event,fields={}){
+ const safe={vows_notify:event};
+ for(const [k,v] of Object.entries(fields))if(typeof v==='number'||typeof v==='boolean'||(typeof v==='string'&&/^[A-Za-z0-9_:.-]{0,64}$/.test(v)))safe[k]=v;
+ try{(event.endsWith('_failed')||event==='adopted'||event==='sweep_error'?console.warn:console.log)(JSON.stringify(safe))}catch{}
+}
+const errCode=e=>typeof e?.code==='string'&&/^E_[A-Z_]{3,40}$/.test(e.code)?e.code:(e instanceof TypeError?'E_TYPE':'E_UNKNOWN');
+async function metaSet(db,key,value,add=false){
+ try{await db.prepare(add?'INSERT INTO vows_notify_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=value+excluded.value':'INSERT INTO vows_notify_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').bind(key,value).run();return true}
+ catch{notifyLog('meta_write_failed',{key});return false}
+}
+// VAPID JWT for empty-payload Web Push (RFC 8292). Private key is a Cloudflare secret, never committed.
+const b64u=bytes=>{let s='';for(const b of bytes)s+=String.fromCharCode(b);return btoa(s).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')};
+const utf=s=>new TextEncoder().encode(s);
+async function vapidAuthorization(endpoint,env){
+ const origin=new URL(endpoint).origin;
+ const pem=String(env.VAPID_PRIVATE_KEY||'').replace(/\\n/g,'\n');
+ const pub=String(env.VAPID_PUBLIC_KEY||'').trim();
+ if(!pem||!validVapidPub(pub))throw Object.assign(new Error('Missing VAPID configuration'),{code:'E_CONFIG'});
+ let key;
+ try{
+  const raw=Uint8Array.from(atob(pem.replace(/-----[^-]+-----/g,'').replace(/\s/g,'')),c=>c.charCodeAt(0));
+  key=await crypto.subtle.importKey('pkcs8',raw,{name:'ECDSA',namedCurve:'P-256'},false,['sign']);
+ }catch{throw Object.assign(new Error('Invalid VAPID private key'),{code:'E_CONFIG'})}
+ const header=b64u(utf(JSON.stringify({typ:'JWT',alg:'ES256'})));
+ const payload=b64u(utf(JSON.stringify({aud:origin,exp:Math.floor(Date.now()/1000)+3600,sub:'mailto:hello@vowsofindia.live'})));
+ const signed=header+'.'+payload;
+ const sig=b64u(new Uint8Array(await crypto.subtle.sign({name:'ECDSA',hash:'SHA-256'},key,utf(signed))));
+ return 'vapid t='+signed+'.'+sig+', k='+pub;
+}
+const validVapidPub=k=>{try{if(!str(k,120)||!/^[-_A-Za-z0-9]+$/.test(k))return false;const b=Uint8Array.from(atob(k.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-k.length%4)%4)),c=>c.charCodeAt(0));return b.length===65&&b[0]===4}catch{return false}};
+const allowedPushEndpoint=value=>{try{const u=new URL(value);return u.protocol==='https:'&&u.port===''&&u.username===''&&u.password===''&&u.search.length<2048&&u.href.length<=2048&&['fcm.googleapis.com','updates.push.services.mozilla.com','push.services.mozilla.com','web.push.apple.com'].includes(u.hostname)}catch{return false}};
+async function pushAdmin(req,env,method,body,now){
+ const db=env.DB,q=(s,...a)=>db.prepare(s).bind(...a);
+ const pub=String(env.VAPID_PUBLIC_KEY||'').trim();
+ const configured=!!(env.VAPID_PRIVATE_KEY&&validVapidPub(pub));
+ if(method==='GET'){
+  try{
+   const row=await q('SELECT endpoint FROM vows_push_subscriptions ORDER BY updated DESC LIMIT 1').first();
+   const n=await q('SELECT count(*) AS n FROM vows_push_subscriptions').first();
+   return json({installed:true,configured,publicKey:configured?pub:'',subscribed:n?.n>0,deviceCount:n?.n||0,activeEndpointHash:row?.endpoint?await hash(row.endpoint):null});
+  }catch{
+   return json({installed:false,configured:false,publicKey:'',subscribed:false,deviceCount:0,activeEndpointHash:null});
+  }
+ }
+ if(method==='DELETE'){
+  if(!str(body.endpoint,2048)||!allowedPushEndpoint(body.endpoint))return bad();
+  await q('DELETE FROM vows_push_subscriptions WHERE endpoint=?',body.endpoint).run();return json({saved:true});
+ }
+ if(method!=='POST')return bad(405);
+ if(!body.subscription||typeof body.subscription!=='object')return bad();
+ const sub=body.subscription;
+ if(!str(sub.endpoint,2048)||!allowedPushEndpoint(sub.endpoint)||!str(sub.keys?.p256dh,200)||!str(sub.keys?.auth,100)||!/^[-_A-Za-z0-9]+$/.test(sub.keys.p256dh)||!/^[-_A-Za-z0-9]+$/.test(sub.keys.auth))return bad();
+ // One registered owner device: avoids multi-device partial delivery and repeated alerts.
+ await db.batch([
+  q('DELETE FROM vows_push_subscriptions'),
+  q('INSERT INTO vows_push_subscriptions(endpoint,p256dh,auth,created,updated) VALUES(?,?,?,?,?)',sub.endpoint,sub.keys.p256dh,sub.keys.auth,now,now),
+  q("UPDATE vows_notifications SET next_attempt=?,updated=? WHERE status IN('queued','retry') AND error='not_configured' AND "+NOTIFY_ON,now,now)
+ ]);
+ return json({saved:true});
+}
+// Writes the outcome of an attempt. Retried once; if D1 still refuses, the row stays 'sending' and is reclaimed after the
+// lease, which can repeat a push accepted by the provider (at-least-once delivery).
+async function notifyRecord(db,sql,args,ref){
+ for(let i=0;i<2;i++){try{await db.prepare(sql).bind(...args).run();return true}catch{}}
+ notifyLog('record_failed',{ref});await metaSet(db,'record_failures',1,true);return false
+}
+// One delivery attempt. The claim is a single atomic UPDATE that also enforces the kill switch, the attempt bound and the
+// hourly cap (D1 executes each statement serially), so concurrent requests and sweeps cannot double-send or exceed the cap.
+async function deliver(env,leadId){
+ const db=env.DB,id='enq-'+leadId,ref=notifyRef(leadId),at=Date.now(),q=(s,...a)=>db.prepare(s).bind(...a);
+ const subscription=await q('SELECT endpoint FROM vows_push_subscriptions ORDER BY updated DESC LIMIT 1').first();
+ if(!subscription||!env.VAPID_PRIVATE_KEY||!validVapidPub(String(env.VAPID_PUBLIC_KEY||'').trim())){
+  const u=await q("UPDATE vows_notifications SET error='not_configured',next_attempt=?,updated=? WHERE id=? AND status IN('queued','retry') AND next_attempt<=? AND "+NOTIFY_ON,at+300000,at,id,at).run();
+  if(u.meta.changes)notifyLog('not_configured',{ref});
+  return 'not_configured'
+ }
+ const claim=await q("UPDATE vows_notifications SET status='sending',attempts=attempts+1,lease_until=?,last_attempt=?,updated=? WHERE id=? AND next_attempt<=? AND attempts<? AND (status IN('queued','retry') OR (status='sending' AND lease_until<=?)) AND "+NOTIFY_ON+" AND (last_attempt>? OR (SELECT count(*) FROM vows_notifications WHERE last_attempt>?)<?)",
+  at+NOTIFY_LEASE,at,at,id,at,NOTIFY_MAX_TRIES,at,at-3600000,at-3600000,NOTIFY_HOURLY_CAP).run();
+ if(!claim.meta.changes){
+  const t=await q("UPDATE vows_notifications SET error='throttled',next_attempt=?,updated=? WHERE id=? AND status IN('queued','retry') AND next_attempt<=? AND attempts<? AND "+NOTIFY_ON+" AND (SELECT count(*) FROM vows_notifications WHERE last_attempt>?)>=?",
+   at+NOTIFY_THROTTLE_WAIT,at,id,at,NOTIFY_MAX_TRIES,at-3600000,NOTIFY_HOURLY_CAP).run();
+  if(t.meta.changes){notifyLog('throttled',{ref});return 'throttled'}
+  return 'skipped'
+ }
+ const row=await q('SELECT n.attempts AS tries,l.id AS lead,l.created AS created,l.status AS status FROM vows_notifications n LEFT JOIN vows_leads l ON l.id=n.lead_id WHERE n.id=?',id).first();
+ if(!row||!row.lead||!(row.created>at-NOTIFY_MAX_AGE)){
+  const why=row&&row.lead?'expired':'lead_removed';
+  await notifyRecord(db,"UPDATE vows_notifications SET status='skipped',error=?,lease_until=0,updated=? WHERE id=? AND status='sending'",[why,Date.now(),id],ref);
+  notifyLog('skipped',{ref,code:why});return 'skipped'
+ }
+ let sent=null,code=null;
+ try{
+  const auth=await vapidAuthorization(subscription.endpoint,env);
+  const response=await fetch(subscription.endpoint,{method:'POST',headers:{Authorization:auth,TTL:'86400',Urgency:'high'},redirect:'error'});
+  try{await response.body?.cancel?.()}catch{}
+  if(response.status===404||response.status===410){
+   await q('DELETE FROM vows_push_subscriptions WHERE endpoint=?',subscription.endpoint).run();
+   code='E_SUBSCRIPTION_GONE';
+  }else if(!response.ok){code=response.status===429||response.status>=500?'E_PUSH_TRANSIENT':'E_PUSH_REJECTED'}
+  else sent='push-accepted';
+ }catch(e){code=errCode(e)}
+ const done=Date.now();
+ if(code===null){
+  await notifyRecord(db,"UPDATE vows_notifications SET status='accepted',error='',provider_ref=?,lease_until=0,updated=? WHERE id=?",[sent,done,id],ref);
+  notifyLog('accepted',{ref,attempts:row.tries});return 'accepted'
+ }
+ if(NOTIFY_PERMANENT.has(code)||row.tries>=NOTIFY_MAX_TRIES){
+  await notifyRecord(db,"UPDATE vows_notifications SET status='failed',error=?,lease_until=0,updated=? WHERE id=?",[code,done,id],ref);
+  notifyLog('delivery_failed',{ref,code,attempts:row.tries});return 'failed'
+ }
+ await notifyRecord(db,"UPDATE vows_notifications SET status='retry',error=?,lease_until=0,next_attempt=?,updated=? WHERE id=?",[code,done+NOTIFY_BACKOFF[Math.min(row.tries,NOTIFY_BACKOFF.length)-1],done,id],ref);
+ notifyLog('retry_scheduled',{ref,code,attempts:row.tries});return 'retry'
+}
+// Retry sweep, run by the cron trigger. Adopts recent leads that have no notification row (only leads created on/after the
+// enabled_from baseline and within NOTIFY_MAX_AGE, so historical leads are never backfilled), expires rows stuck in 'sending'
+// beyond the attempt bound, delivers due rows, prunes old history and records a heartbeat visible at /api/owner/notifications.
+export async function processNotifications(env){
+ const db=env.DB,summary={disabled:false,adopted:0,expired:0,due:0,errors:0,outcomes:{}};
+ if(!db)return summary;
+ const at=Date.now(),q=(s,...a)=>db.prepare(s).bind(...a);
+ const step=async(name,fn)=>{try{return await fn()}catch(e){summary.errors++;notifyLog('sweep_error',{step:name,code:errCode(e)});return null}};
+ await metaSet(db,'last_sweep_at',at);
+ const off=await step('read_switch',async()=>(await q("SELECT value FROM vows_notify_meta WHERE key='disabled'").first())?.value);
+ if(off){summary.disabled=true;notifyLog('sweep',{disabled:true});return summary}
+ const adopted=await step('adopt',()=>q("INSERT OR IGNORE INTO vows_notifications (id,lead_id,status,attempts,next_attempt,lease_until,last_attempt,error,provider_ref,created,updated) SELECT 'enq-'||l.id,l.id,'queued',0,?,0,0,'adopted','',?,? FROM vows_leads l WHERE l.created>=COALESCE((SELECT value FROM vows_notify_meta WHERE key='enabled_from'),9007199254740991) AND l.created>? AND "+NOTIFY_ON+" AND NOT EXISTS(SELECT 1 FROM vows_notifications n WHERE n.lead_id=l.id) LIMIT 20",at,at,at,at-NOTIFY_MAX_AGE).run());
+ if(adopted&&adopted.meta.changes){summary.adopted=adopted.meta.changes;notifyLog('adopted',{count:summary.adopted});await metaSet(db,'adopted_total',summary.adopted,true)}
+ const stuck=await step('expire_stuck',()=>q("UPDATE vows_notifications SET status='failed',error='lease_expired',updated=? WHERE status='sending' AND lease_until<=? AND attempts>=?",at,at,NOTIFY_MAX_TRIES).run());
+ if(stuck&&stuck.meta.changes){summary.expired=stuck.meta.changes;notifyLog('delivery_failed',{code:'lease_expired',count:summary.expired})}
+ const due=await step('select_due',async()=>(await q("SELECT lead_id FROM vows_notifications WHERE attempts<? AND ((status IN('queued','retry') AND next_attempt<=?) OR (status='sending' AND lease_until<=?)) ORDER BY next_attempt LIMIT 10",NOTIFY_MAX_TRIES,at,at).all()).results)||[];
+ summary.due=due.length;
+ for(const r of due){const o=await step('deliver',()=>deliver(env,r.lead_id));if(o)summary.outcomes[o]=(summary.outcomes[o]||0)+1}
+ await step('prune',()=>q('DELETE FROM vows_notifications WHERE created<?',at-190*day).run());
+ if(summary.errors){await metaSet(db,'sweep_errors',1,true);await metaSet(db,'last_sweep_error_at',at)}else await metaSet(db,'last_sweep_ok_at',at);
+ notifyLog('sweep',{due:summary.due,adopted:summary.adopted,errors:summary.errors});
+ return summary
+}
+// Owner-only health view and emergency switch (/api/owner/notifications, behind Cloudflare Access + owner check).
+async function notifyHealth(db,now){
+ const q=(s,...a)=>db.prepare(s).bind(...a);
+ const meta={};for(const r of (await q('SELECT key,value FROM vows_notify_meta').all()).results)meta[r.key]=r.value;
+ const counts={};for(const s of NOTIFY_STATES)counts[s]=0;
+ for(const r of (await q('SELECT status,count(*) AS n FROM vows_notifications GROUP BY status').all()).results)counts[r.status]=r.n;
+ const oldest=await q("SELECT min(created) AS c FROM vows_notifications WHERE status IN('queued','retry','sending')").first();
+ const unqueued=await q("SELECT count(*) AS n FROM vows_leads l WHERE l.created>=COALESCE((SELECT value FROM vows_notify_meta WHERE key='enabled_from'),9007199254740991) AND l.created>? AND NOT EXISTS(SELECT 1 FROM vows_notifications n WHERE n.lead_id=l.id)",now-NOTIFY_MAX_AGE).first();
+ const recent=(await q('SELECT lead_id,status,attempts,error,created,updated FROM vows_notifications ORDER BY created DESC LIMIT 20').all()).results.map(r=>({ref:notifyRef(r.lead_id),status:r.status,attempts:r.attempts,error:/^[A-Za-z_]{0,40}$/.test(r.error)?r.error:'',created:new Date(r.created).toISOString(),updated:new Date(r.updated).toISOString()}));
+ const iso=v=>v?new Date(v).toISOString():null;
+ return {installed:true,disabled:!!meta.disabled,enabled_from:iso(meta.enabled_from),counts,oldest_pending_minutes:oldest&&oldest.c?Math.floor((now-oldest.c)/60000):null,
+  unqueued_recent:unqueued?unqueued.n:0,last_sweep_at:iso(meta.last_sweep_at),last_sweep_ok_at:iso(meta.last_sweep_ok_at),last_sweep_error_at:iso(meta.last_sweep_error_at),
+  sweep_errors:meta.sweep_errors||0,enqueue_failures:meta.enqueue_failures||0,record_failures:meta.record_failures||0,adopted_total:meta.adopted_total||0,
+  limits:{max_attempts:NOTIFY_MAX_TRIES,hourly_cap:NOTIFY_HOURLY_CAP,lease_seconds:NOTIFY_LEASE/1000,max_age_days:NOTIFY_MAX_AGE/day},recent}
+}
+async function notifyAdmin(db,method,body,now){
+ if(method==='GET'){try{return json(await notifyHealth(db,now))}catch{return json({installed:false})}}
+ if(method!=='POST')return bad(405);
+ if(typeof body.disabled!=='boolean'||(body.discardPending!==undefined&&typeof body.discardPending!=='boolean'))return bad();
+ const q=(s,...a)=>db.prepare(s).bind(...a),up="INSERT INTO vows_notify_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
+ const ops=[q(up,'disabled',body.disabled?1:0)];
+ // Re-enabling moves the baseline forward so enquiries received while alerts were off are never backfilled.
+ if(!body.disabled)ops.push(q("UPDATE vows_notify_meta SET value=max(value,?) WHERE key='enabled_from'",now));
+ if(body.discardPending)ops.push(q("UPDATE vows_notifications SET status='skipped',error='discarded',lease_until=0,updated=? WHERE status IN('queued','retry')",now));
+ await db.batch(ops);
+ notifyLog(body.disabled?'alerts_disabled':'alerts_enabled',{discard:!!body.discardPending});
+ return json({saved:true,disabled:body.disabled})
+}
+export default {async fetch(req,env,ctx){try{return await handle(req,env,ctx)}catch{return bad(503)}}};

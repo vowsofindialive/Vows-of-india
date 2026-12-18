@@ -1,0 +1,49 @@
+name: Enquiry alerts CI (feature branch only)
+# Read-only test workflow for the enquiry Android Web Push alert branch and its pull request. Never deploys:
+# Cloudflare Workers Builds builds only `main`. No secrets are used.
+on:
+  push:
+    branches: ['feature/vows-android-push', 'feature/vows-enquiry-email-alerts']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: vows-enquiry-alerts-ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    if: github.repository == 'vowsofindialive/Vows-of-india'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Record commits
+        run: |
+          echo "tested commit: $(git log -1 --format='%H %s')"
+          echo "origin/main:   $(git log -1 --format='%H %s' origin/main)"
+          node --version
+      - name: npm run build
+        run: npm run build
+      - name: Committed dist/server/index.js matches the fresh build
+        run: |
+          git diff --exit-code --stat -- dist/server/index.js
+          echo "DIST CHECK: committed dist/server/index.js == fresh build"
+      - name: npm test (existing pages/assets, API, Access auth, and Web Push notification suites)
+        run: npm test
+      - name: Built bundle keeps the processNotifications export
+        run: |
+          node --input-type=module -e "import('./dist/server/index.js').then(m=>{if(typeof m.processNotifications!=='function')throw new Error('missing export');console.log('dist/server/index.js exports:',Object.keys(m).join(', '))})"
+      - name: Migration baseline rehearsal (disposable local D1, 12 synthetic leads, never --remote)
+        run: |
+          npm install --no-audit --no-fund --no-save wrangler@^4
+          bash build/test-migration-baseline.sh
+      - name: Change summary against main
+        run: |
+          git diff --stat origin/main...HEAD

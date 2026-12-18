@@ -37,3 +37,40 @@ try{
  while(true){const {leads}=await api('owner?offset='+data.length);data.push(...leads);if(leads.length<100)break}
  render();tools();$('actions').append(btn('Export CSV',exportCSV,'button wine'),link('Sign out','/cdn-cgi/access/logout'))
 }catch(e){status.textContent=e.message==='403'?'Sign in with the authorized owner account.':'Unable to load enquiries. Try again later.';const a=link('Sign in','/owner/');a.target='_top';$('actions').append(a)}
+
+// Owner-only, opt-in Android Chrome Web Push. Never prompts before an explicit click.
+const pushStatus=$('push-status'),pushEnable=$('push-enable'),pushDisable=$('push-disable'),pushHealth=$('push-health');
+const pushSupported=!!(window.isSecureContext&&'serviceWorker' in navigator&&'PushManager' in window&&'Notification' in window);
+const fromB64=s=>{const b=atob(s.replace(/-/g,'+').replace(/_/g,'/')+'='.repeat((4-s.length%4)%4));return Uint8Array.from(b,c=>c.charCodeAt(0))};
+const sha256=async s=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(s))),b=>b.toString(16).padStart(2,'0')).join('');
+async function refreshPush(){
+ if(!pushSupported){pushStatus.textContent='This browser does not support Web Push. Use Android Chrome over HTTPS.';return}
+ try{
+  const config=await api('owner/push');
+  if(config.installed===false){pushStatus.textContent='Push notifications database migration is pending.';return}
+  if(!config.configured){pushStatus.textContent='Push is not configured on the server yet.';return}
+  const registration=await navigator.serviceWorker.register('/owner/push-sw.js',{scope:'/owner/'});
+  const subscription=await registration.pushManager.getSubscription();
+  const isActive=!!(subscription&&config.activeEndpointHash&&await sha256(subscription.endpoint)===config.activeEndpointHash);
+  pushStatus.textContent=isActive?'Notifications enabled on this device.':subscription?(config.subscribed?'Another device is currently registered. Tap Enable to switch alerts to this device.':'This subscription was cleared or expired. Tap Enable to re-subscribe.'):(config.subscribed?'Notifications are off on this device (another device is registered).':'Notifications are off on this device.');
+  pushEnable.hidden=isActive;pushDisable.hidden=!isActive;
+  try{
+   const h=await api('owner/notifications');
+   if(h.installed){const pending=(h.counts?.queued||0)+(h.counts?.retry||0)+(h.counts?.sending||0);pushHealth.textContent=h.disabled?'Alerts are currently paused.':'Alert queue active · '+(h.counts?.accepted||0)+' accepted · '+pending+' pending · '+(h.counts?.failed||0)+' failed';}
+  }catch{}
+  pushEnable.onclick=async()=>{
+   pushEnable.disabled=true;try{
+    if(await Notification.requestPermission()!=='granted')throw Error('Permission denied. Enable notifications in Android Chrome settings.');
+    const prev=await registration.pushManager.getSubscription();
+    if(prev)await prev.unsubscribe();
+    const sub=await registration.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:fromB64(config.publicKey)});
+    try{await api('owner/push',{subscription:sub.toJSON()},'POST')}catch(e){await sub.unsubscribe();throw e}
+    await refreshPush();
+   }catch(e){pushStatus.textContent=e.message||'Could not enable notifications.'}finally{pushEnable.disabled=false}
+  };
+  pushDisable.onclick=async()=>{
+   pushDisable.disabled=true;try{const sub=await registration.pushManager.getSubscription();if(sub){await api('owner/push',{endpoint:sub.endpoint},'DELETE');await sub.unsubscribe()}await refreshPush()}catch{pushStatus.textContent='Could not disable notifications.'}finally{pushDisable.disabled=false}
+  };
+ }catch{pushStatus.textContent='Sign in to manage notifications.';pushEnable.hidden=true;pushDisable.hidden=true}
+}
+refreshPush();
