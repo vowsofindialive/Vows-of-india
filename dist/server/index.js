@@ -286,7 +286,7 @@ async function notifyAdmin(db,method,body,now){
  const q=(s,...a)=>db.prepare(s).bind(...a),up="INSERT INTO vows_notify_meta(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value";
  const ops=[q(up,'disabled',body.disabled?1:0)];
  // Re-enabling moves the baseline forward so enquiries received while alerts were off are never backfilled.
- if(!body.disabled)ops.push(q("UPDATE vows_notify_meta SET value=max(value,?) WHERE key='enabled_from'",now+1));
+ if(!body.disabled)ops.push(q("UPDATE vows_notify_meta SET value=max(value,?) WHERE key='enabled_from'",now));
  if(body.discardPending)ops.push(q("UPDATE vows_notifications SET status='skipped',error='discarded',lease_until=0,updated=? WHERE status IN('queued','retry')",now));
  await db.batch(ops);
  notifyLog(body.disabled?'alerts_disabled':'alerts_enabled',{discard:!!body.discardPending});
