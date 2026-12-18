@@ -33,7 +33,7 @@ async function getKey(issuer, kid, snapshot) {
     let response;
     try {
       response = await fetch(issuer + '/cdn-cgi/access/certs', {
-        headers: { Accept: 'application/json' }, redirect: 'error'
+        headers: { Accept: 'application/json' }, redirect: 'manual'
       });
     } catch {
       // The account's verified, time-bounded public keys are a fallback only

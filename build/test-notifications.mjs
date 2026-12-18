@@ -297,10 +297,14 @@ try {
     await call(t, '/api/enquiry', enq()); await flush(t.ctx);
     assert.equal(rows(t)[1].status, 'queued'); assert.equal(rows(t)[1].error, 'not_configured');
 
-    // 403 Rejected marks failed immediately without deleting subscription
+    // 403 Rejected marks failed immediately without deleting subscription; 3xx redirect is also rejected without following
     const r = setup(); r.push.script.push({status: 403});
     await call(r, '/api/enquiry', enq()); await flush(r.ctx);
     [n] = rows(r); assert.equal(n.status, 'failed'); assert.equal(n.attempts, 1); assert.equal(n.error, 'E_PUSH_REJECTED');
+
+    const redir = setup(); redir.push.script.push({status: 302});
+    await call(redir, '/api/enquiry', enq()); await flush(redir.ctx);
+    [n] = rows(redir); assert.equal(n.status, 'failed'); assert.equal(n.attempts, 1); assert.equal(n.error, 'E_PUSH_REJECTED');
 
     // Escaped \n PEM works cleanly; malformed PEM yields E_CONFIG
     const esc = setup(); esc.env.VAPID_PRIVATE_KEY = vapidPrivatePem.replace(/\n/g, '\\n');
@@ -507,7 +511,8 @@ try {
 
   // 16. Wiring, service worker, owner UI, and additive migration checks.
   {
-    const worker = fs.readFileSync('deploy/worker.js', 'utf8'), cfg = JSON.parse(fs.readFileSync('wrangler.jsonc', 'utf8'));
+    const worker = fs.readFileSync('deploy/worker.js', 'utf8'), serverSrc = fs.readFileSync('server/index.js', 'utf8'), cfg = JSON.parse(fs.readFileSync('wrangler.jsonc', 'utf8'));
+    assert(!/redirect\s*:\s*['"]error['"]/.test(worker) && !/redirect\s*:\s*['"]error['"]/.test(serverSrc), 'workerd rejects redirect:error without compat flag');
     assert(worker.includes("import app, {processNotifications} from '../dist/server/index.js'"));
     assert(worker.includes('async scheduled(event, env, ctx)') && worker.includes('app.fetch(new Request(req, { headers }), env, ctx)'));
     assert.equal(cfg.send_email, undefined, 'obsolete send_email binding must be removed');

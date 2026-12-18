@@ -240,7 +240,7 @@ async function deliver(env,leadId){
  let sent=null,code=null;
  try{
   const auth=await vapidAuthorization(subscription.endpoint,env);
-  const response=await fetch(subscription.endpoint,{method:'POST',headers:{Authorization:auth,TTL:'86400',Urgency:'high'},redirect:'error'});
+  const response=await fetch(subscription.endpoint,{method:'POST',headers:{Authorization:auth,TTL:'86400',Urgency:'high'},redirect:'manual'});
   try{await response.body?.cancel?.()}catch{}
   if(response.status===404||response.status===410){
    await q('DELETE FROM vows_push_subscriptions WHERE endpoint=?',subscription.endpoint).run();
