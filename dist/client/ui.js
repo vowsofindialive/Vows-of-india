@@ -15,6 +15,7 @@ export function panel(title){const box=$('studio');$('tool-name').textContent=ti
 export const close=()=>$('studio').close();
 export async function api(path,data,method=data?'POST':'GET'){
  const res=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:data?JSON.stringify(data):undefined,signal:AbortSignal.timeout(14000)});
- if(!res.ok||!res.headers.get('content-type')?.includes('application/json'))throw Error(String(res.status));
+ const isJson=res.headers.get('content-type')?.includes('application/json');
+ if(!res.ok||!isJson){const err=Error(String(res.status));if(isJson)try{err.data=await res.json()}catch{}throw err}
  return res.json()
 }

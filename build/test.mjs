@@ -7,6 +7,8 @@ const db=new DatabaseSync(':memory:');
 db.exec(fs.readFileSync('drizzle/0000_vows.sql','utf8'));
 db.exec(fs.readFileSync('drizzle/0001_planning.sql','utf8'));
 db.exec(fs.readFileSync('drizzle/0002_consultations.sql','utf8'));
+db.exec(fs.readFileSync('drizzle/0003_enquiry_notifications.sql','utf8'));
+db.exec(fs.readFileSync('drizzle/0004_duplicate_enquiry_prevention.sql','utf8'));
 const env={VOWS_OWNER_EMAIL:'demo@example.invalid',DB:{prepare(sql){const q=db.prepare(sql);return {bind(...args){return {first:()=>q.get(...args),run:()=>({meta:q.run(...args)}),all:()=>({results:q.all(...args)})}}}},batch(stmts){return stmts.map(s=>s.run())}}};
 const origin='https://example.invalid';
 async function call(path,data,owner=false,method=data?'POST':'GET'){

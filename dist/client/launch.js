@@ -64,13 +64,13 @@ export function launch(ctx){
  $('contact-label').firstElementChild.textContent=email?'Email address *':'WhatsApp number with country code *';
  reply.disabled=!onsite;reply.type=email?'email':'tel';reply.required=$('permission').required=onsite;
  reply.placeholder=email?'you@example.com':'+44 …';reply.removeAttribute('pattern');
- if(!email&&onsite)reply.pattern='[+]\\d[0-9 ]{6,22}';
+ if(!email&&onsite)reply.pattern='[+0-9][0-9 ()-]{6,24}';
  reply.setCustomValidity('');
  $('brief-form').querySelector('.brief-title span').textContent=onsite?'Google Meet request':'WhatsApp draft';
  }
  $('method').onchange=()=>{onsite=true;$('reply').value='';method()};
  $('route-toggle').onclick=()=>{onsite=!onsite;method();if(onsite)$('reply').focus()};
- $('reply').oninput=()=>{const n=$('reply');n.setCustomValidity(n.type==='tel'&&!/^\+[1-9]\d{6,14}$/.test(n.value.replaceAll(' ',''))?'Use + and 7–15 digits including your country code.':'')};
+ $('reply').oninput=()=>{const n=$('reply'),v=n.value.trim().replace(/[\s().-]+/g,'');n.setCustomValidity(n.type==='tel'&&!/^(?:\+[1-9]\d{6,14}|00[1-9]\d{6,14}|\d{7,15})$/.test(v)?'Enter a valid phone number with country code (e.g. +44 …).':'')};
  method();
  const refreshSlots=setupSlots(planner,()=>onsite);
  const send=$('submit-lead');
@@ -87,7 +87,8 @@ export function launch(ctx){
  const result=await api('enquiry',data);if(!result.received)throw Error();
  $('delivery').textContent=result.reserved?'Time reserved. We’ll send the Google Meet link separately. Your wedding date is still open.':'Enquiry received. We’ll use your preferred contact method. Your date and call are still to be confirmed.';send.hidden=true;
  if(data.hold)refreshSlots();track('enquiry_submitted');track('consultation_requested')
- }catch(err){if(data.hold&&err.message==='409'){send.hidden=true;$('meet-panel').open=true;$('delivery').textContent='That time is unavailable. Choose Edit to pick another time or request a call.';refreshSlots();return}
+ }catch(err){if(err.message==='409'&&err.data?.duplicate){send.hidden=true;$('delivery').textContent=err.data.message||"We've already received an enquiry with these contact details. Our team will get in touch with you soon.";return}
+ if(data.hold&&err.message==='409'){send.hidden=true;$('meet-panel').open=true;$('delivery').textContent='That time is unavailable. Choose Edit to pick another time or request a call.';refreshSlots();return}
  $('delivery').textContent='We couldn’t confirm receipt. Try again, copy your brief or use WhatsApp and press Send.';send.disabled=false;$('whatsapp').hidden=false}
  }
  });
