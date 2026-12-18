@@ -12,7 +12,7 @@ function chunk(text){
  if(!map.has(text)){map.set(text,lines.length);lines.push(text)}
  return map.get(text)
 }
-for(const name of fs.readdirSync(work,{recursive:true})){
+for(const name of fs.readdirSync(work,{recursive:true}).map(n=>n.replaceAll('\\','/')).sort()){
  if(!/\.html$/.test(name))continue;
  const content=fs.readFileSync(work+'/'+name,'utf8');
  const key='/'+name.replace(/index\.html$/,'');
