@@ -8,10 +8,25 @@
     "binding": "ASSETS",
     "run_worker_first": true
   },
-  "d1_databases": [{
-    "binding": "DB",
-    "database_name": "vows-of-india",
-    "database_id": "00f633ba-60fc-4ec1-a2b5-b353b5e9679c",
-    "migrations_dir": "drizzle"
-  }]
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "vows-of-india",
+      "database_id": "00f633ba-60fc-4ec1-a2b5-b353b5e9679c",
+      "migrations_dir": "drizzle"
+    }
+  ],
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_destination_addresses": [
+        "hello@vowsofindia.live"
+      ]
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/5 * * * *"
+    ]
+  }
 }
